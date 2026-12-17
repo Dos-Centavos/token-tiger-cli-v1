@@ -8,6 +8,7 @@ import Table from 'cli-table'
 // Local libraries
 import config from '../../config/index.js'
 import AppUtils from '../lib/app-utils.js'
+import CliOutput from '../lib/output.js'
 
 const appUtils = new AppUtils()
 
@@ -16,24 +17,38 @@ class Info {
     this.Table = Table
     this.config = config
     this.appUtils = appUtils
+    this.output = new CliOutput()
 
     this.run = this.run.bind(this)
     this.validateFlags = this.validateFlags.bind(this)
+    this.resolveLoginState = this.resolveLoginState.bind(this)
+    this.resolveLoginDisplay = this.resolveLoginDisplay.bind(this)
     this.buildTable = this.buildTable.bind(this)
   }
 
-  async run (flags) {
+  async run (flags = {}) {
     try {
       this.validateFlags(flags)
 
       const { apiBaseUrl } = this.config
-      const loginDisplay = await this.resolveLoginDisplay()
 
+      if (this.output.isJson(flags)) {
+        const state = await this.resolveLoginState({ quiet: true })
+        this.output.success('info', {
+          apiBaseUrl,
+          loggedIn: state.loggedIn,
+          email: state.email,
+          userId: state.userId
+        }, flags)
+        return true
+      }
+
+      const loginDisplay = await this.resolveLoginDisplay()
       this.buildTable({ apiBaseUrl, loginDisplay })
 
       return true
     } catch (err) {
-      console.error('Error in info: ', err)
+      this.output.error('info', err, flags, 'info')
       return 0
     }
   }
@@ -42,20 +57,33 @@ class Info {
     return true
   }
 
-  async resolveLoginDisplay () {
+  async resolveLoginState ({ quiet = true } = {}) {
     try {
-      const session = await this.appUtils.getSessionInfo('user.json')
-      if (!session.JWT) return 'not logged in'
-      const email = session.user?.email
-      if (email) return `logged in as ${email}`
-      return 'logged in'
+      const session = await this.appUtils.getSessionInfo('user.json', { quiet })
+      if (!session.JWT) {
+        return { loggedIn: false, email: null, userId: null }
+      }
+      const email = session.user?.email ?? null
+      const userId = session.user?._id ?? session.user?.id ?? null
+      return {
+        loggedIn: true,
+        email,
+        userId: userId != null ? String(userId) : null
+      }
     } catch {
-      return 'not logged in'
+      return { loggedIn: false, email: null, userId: null }
     }
   }
 
+  async resolveLoginDisplay () {
+    const state = await this.resolveLoginState({ quiet: true })
+    if (!state.loggedIn) return 'not logged in'
+    if (state.email) return `logged in as ${state.email}`
+    return 'logged in'
+  }
+
   buildTable ({ apiBaseUrl, loginDisplay }) {
-    const table = new Table({
+    const table = new this.Table({
       head: ['Setting', 'Value'],
       colWidths: [28, 50]
     })

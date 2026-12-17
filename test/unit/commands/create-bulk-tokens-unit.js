@@ -28,6 +28,8 @@ function item (overrides = {}) {
     url: '',
     description: '',
     nsfw: false,
+    maxCopies: undefined,
+    allowResale: undefined,
     metadata: {},
     customData: {},
     ...overrides
@@ -49,6 +51,7 @@ describe('#create-bulk-tokens.js', () => {
   describe('#validateFlags', () => {
     it('should require a manifest path', () => {
       assert.throws(() => uut.validateFlags({}), /manifest path/i)
+      assert.throws(() => uut.validateFlags(), /manifest path/i)
     })
   })
 
@@ -82,13 +85,23 @@ describe('#create-bulk-tokens.js', () => {
   })
 
   describe('#run', () => {
-    it('should upload every file and queue the batch', async () => {
+    function stubBase (items = [item()], rawManifest = { collection: 'manifest-col', items: [{}] }) {
       sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut.manifest, 'load').returns({
-        collection: 'manifest-col',
-        items: [{}]
+      sandbox.stub(uut.manifest, 'load').resolves(rawManifest)
+      sandbox.stub(uut.manifest, 'validate').returns(items)
+      sandbox.stub(uut.creditUtils, 'fetchAvailableCredits').resolves(10)
+      sandbox.stub(uut.thumbnailResolver, 'resolve').resolves({
+        filePath: '/art/one-thumb.png',
+        displayLabel: '/art/one-thumb.png',
+        source: 'explicit',
+        isTemp: false,
+        tempDir: null
       })
-      sandbox.stub(uut.manifest, 'validate').returns([item()])
+      sandbox.stub(uut.thumbnailResolver, 'cleanup')
+    }
+
+    it('should upload every file and queue the batch', async () => {
+      stubBase()
       const resolve = sandbox.stub(uut.collectionResolver, 'resolveCollectionId').resolves({
         projectId: 'proj-1',
         projectLabel: 'My collection'
@@ -104,7 +117,7 @@ describe('#create-bulk-tokens.js', () => {
 
       assert.equal(result, true)
       sinon.assert.calledWith(resolve, sinon.match({
-        flags: { collection: 'manifest-col' }
+        flags: { collection: 'manifest-col', json: undefined }
       }))
       sinon.assert.calledTwice(upload)
       sinon.assert.calledOnce(post)
@@ -120,13 +133,53 @@ describe('#create-bulk-tokens.js', () => {
       assert.equal(options.headers.Authorization, 'Bearer test-jwt')
     })
 
-    it('should let --collection override manifest.collection', async () => {
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut.manifest, 'load').returns({
-        collection: 'manifest-col',
-        items: [{}]
+    it('should emit JSON envelope on live run and support stdin label', async () => {
+      stubBase([item()], { items: [{}] })
+      sandbox.stub(uut.collectionResolver, 'resolveCollectionId').resolves({
+        projectId: 'proj-1',
+        projectLabel: 'Col'
       })
-      sandbox.stub(uut.manifest, 'validate').returns([item()])
+      sandbox.stub(uut.uploader, 'upload').resolves('f.png')
+      sandbox.stub(uut.axios, 'post').resolves({
+        data: { success: true, batchId: 'batch-99', itemCount: 1, status: 'queued' }
+      })
+
+      const result = await uut.run({ manifest: '-', json: true, skipBalanceCheck: true })
+
+      assert.equal(result, true)
+      sinon.assert.notCalled(uut.creditUtils.fetchAvailableCredits)
+      sinon.assert.calledOnce(console.log)
+      const parsed = JSON.parse(console.log.firstCall.args[0])
+      assert.deepEqual(parsed, {
+        ok: true,
+        command: 'create-bulk-tokens',
+        data: {
+          dryRun: false,
+          batchId: 'batch-99',
+          collectionId: 'proj-1',
+          collectionLabel: 'Col',
+          itemCount: 1,
+          estimatedCredits: 1,
+          status: 'queued'
+        }
+      })
+    })
+
+    it('should abort before upload when credit pre-flight detects insufficient credits', async () => {
+      stubBase()
+      uut.creditUtils.fetchAvailableCredits.resolves(0)
+      const upload = sandbox.stub(uut.uploader, 'upload')
+
+      const result = await uut.run({ manifest: 'batch.json', json: true })
+
+      assert.equal(result, 0)
+      sinon.assert.notCalled(upload)
+      const parsed = JSON.parse(console.log.firstCall.args[0])
+      assert.equal(parsed.error.code, 'ERR_INSUFFICIENT_CREDITS')
+    })
+
+    it('should let --collection override manifest.collection', async () => {
+      stubBase()
       const resolve = sandbox.stub(uut.collectionResolver, 'resolveCollectionId').resolves({
         projectId: 'proj-2',
         projectLabel: 'Other'
@@ -139,14 +192,12 @@ describe('#create-bulk-tokens.js', () => {
       await uut.run({ manifest: 'batch.json', collection: 'proj-2' })
 
       sinon.assert.calledWith(resolve, sinon.match({
-        flags: { collection: 'proj-2' }
+        flags: sinon.match({ collection: 'proj-2' })
       }))
     })
 
-    it('should apply --address and --gallery defaults', async () => {
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut.manifest, 'load').returns({ items: [{}] })
-      sandbox.stub(uut.manifest, 'validate').returns([item()])
+    it('should apply --address, --gallery, --max-copies, and --allow-resale defaults', async () => {
+      stubBase([item()], { items: [{}] })
       sandbox.stub(uut.collectionResolver, 'resolveCollectionId').resolves({
         projectId: 'p1',
         projectLabel: 'L'
@@ -159,18 +210,21 @@ describe('#create-bulk-tokens.js', () => {
       await uut.run({
         manifest: 'batch.json',
         address: 'simpleledger:abc',
-        gallery: true
+        gallery: true,
+        maxCopies: '20',
+        allowResale: true
       })
 
       const body = post.firstCall.args[1]
       assert.equal(body.items[0].destAddr, 'simpleledger:abc')
       assert.equal(body.items[0].addToGallery, true)
+      assert.equal(body.items[0].customData.maxCopies, 20)
+      assert.equal(body.items[0].customData.allowResale, true)
     })
 
-    it('should not upload or queue during a dry run', async () => {
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut.manifest, 'load').returns({ items: [{}] })
-      sandbox.stub(uut.manifest, 'validate').returns([item()])
+    it('should not upload or queue during a dry run and report insufficient credits warning', async () => {
+      stubBase([item()], { items: [{}] })
+      uut.creditUtils.fetchAvailableCredits.resolves(0)
       const resolve = sandbox.stub(uut.collectionResolver, 'resolveCollectionId')
       const upload = sandbox.stub(uut.uploader, 'upload')
       const post = sandbox.stub(uut.axios, 'post')
@@ -181,12 +235,38 @@ describe('#create-bulk-tokens.js', () => {
       sinon.assert.notCalled(resolve)
       sinon.assert.notCalled(upload)
       sinon.assert.notCalled(post)
+      sinon.assert.calledWith(console.log, sinon.match(/Warning: insufficient credits/))
+    })
+
+    it('should emit dry-run JSON summary and support --skip-balance-check on dry-run', async () => {
+      stubBase([item({ maxCopies: 5, allowResale: true }), item()], { items: [{}, {}] })
+      const result = await uut.run({
+        manifest: 'batch.json',
+        dryRun: true,
+        json: true
+      })
+
+      assert.equal(result, true)
+      const parsed = JSON.parse(console.log.firstCall.args[0])
+      assert.equal(parsed.ok, true)
+      assert.equal(parsed.data.dryRun, true)
+      assert.equal(parsed.data.estimatedCredits, 2)
+      assert.equal(parsed.data.availableCredits, 10)
+      assert.equal(parsed.data.remainingCredits, 8)
+      assert.equal(parsed.data.sufficientCredits, true)
+      assert.equal(parsed.data.items[0].maxCopies, 5)
+      assert.isNull(parsed.data.items[1].maxCopies)
+
+      const resSkip = await uut.run({
+        manifest: 'batch.json',
+        dryRun: true,
+        skipBalanceCheck: true
+      })
+      assert.equal(resSkip, true)
     })
 
     it('should return 0 when the API rejects the batch', async () => {
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut.manifest, 'load').returns({ items: [{}] })
-      sandbox.stub(uut.manifest, 'validate').returns([item()])
+      stubBase([item()], { items: [{}] })
       sandbox.stub(uut.collectionResolver, 'resolveCollectionId').resolves({
         projectId: 'p1',
         projectLabel: 'L'
@@ -211,13 +291,12 @@ describe('#create-bulk-tokens.js', () => {
     })
 
     it('should fall back to user.id and the queued status', async () => {
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves({
+      stubBase([item()], { items: [{}] })
+      uut.appUtils.getSessionInfo.resolves({
         JWT: 'test-jwt',
         user: { id: 'user-from-id', email: 'owner@example.com' },
         projects: []
       })
-      sandbox.stub(uut.manifest, 'load').returns({ items: [{}] })
-      sandbox.stub(uut.manifest, 'validate').returns([item()])
       sandbox.stub(uut.collectionResolver, 'resolveCollectionId').resolves({
         projectId: 'p1',
         projectLabel: 'L'
@@ -235,9 +314,7 @@ describe('#create-bulk-tokens.js', () => {
     })
 
     it('should mark gallery yes on a dry-run plan', async () => {
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut.manifest, 'load').returns({ items: [{}] })
-      sandbox.stub(uut.manifest, 'validate').returns([item({ addToGallery: true })])
+      stubBase([item({ addToGallery: true })], { items: [{}] })
       sandbox.stub(uut.collectionResolver, 'resolveCollectionId').resolves({
         projectId: 'p1',
         projectLabel: 'L'
@@ -265,9 +342,7 @@ describe('#create-bulk-tokens.js', () => {
     })
 
     it('should print the response body when the request errors', async () => {
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut.manifest, 'load').returns({ items: [{}] })
-      sandbox.stub(uut.manifest, 'validate').returns([item()])
+      stubBase([item()], { items: [{}] })
       sandbox.stub(uut.collectionResolver, 'resolveCollectionId').resolves({
         projectId: 'p1',
         projectLabel: 'L'
@@ -296,10 +371,8 @@ describe('#create-bulk-tokens.js', () => {
       sinon.assert.calledWith(console.log, 'Error in create-bulk-tokens/run(): ', bare)
     })
 
-    it('should return 0 when uploads fail', async () => {
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut.manifest, 'load').returns({ items: [{}] })
-      sandbox.stub(uut.manifest, 'validate').returns([item()])
+    it('should return 0 when uploads fail and clean up temps', async () => {
+      stubBase([item()], { items: [{}] })
       sandbox.stub(uut.collectionResolver, 'resolveCollectionId').resolves({
         projectId: 'p1',
         projectLabel: 'L'
@@ -311,6 +384,11 @@ describe('#create-bulk-tokens.js', () => {
 
       assert.equal(result, 0)
       sinon.assert.notCalled(post)
+      sinon.assert.calledOnce(uut.thumbnailResolver.cleanup)
+    })
+
+    it('should return 0 when called with no flags', async () => {
+      assert.equal(await uut.run(), 0)
     })
   })
 })

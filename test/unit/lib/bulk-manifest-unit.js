@@ -2,10 +2,13 @@
   Unit tests for src/lib/bulk-manifest.js.
 */
 
+import { Readable } from 'stream'
+
 import { assert } from 'chai'
 import sinon from 'sinon'
 
 import BulkManifest, { fileExtension, titleFromPath } from '../../../src/lib/bulk-manifest.js'
+import { ERROR_CODES } from '../../../src/lib/errors.js'
 
 const uut = new BulkManifest()
 
@@ -20,6 +23,8 @@ function normalizedItem (overrides = {}) {
     url: '',
     description: '',
     nsfw: false,
+    maxCopies: undefined,
+    allowResale: undefined,
     metadata: {},
     customData: {},
     ...overrides
@@ -38,28 +43,97 @@ describe('#bulk-manifest.js', () => {
   })
 
   describe('#load', () => {
-    it('should read and parse a manifest', () => {
+    it('should read and parse a manifest from disk', async () => {
       sandbox.stub(uut.fs, 'existsSync').returns(true)
       sandbox.stub(uut.fs, 'readFileSync').returns('{"items":[]}')
 
-      assert.deepEqual(uut.load('batch.json'), { items: [] })
+      assert.deepEqual(await uut.load('batch.json'), { items: [] })
     })
 
-    it('should throw when the manifest path is missing', () => {
-      assert.throws(() => uut.load(''), /manifest path/i)
+    it('should throw when the manifest path is missing', async () => {
+      try {
+        await uut.load('')
+        assert.fail('expected throw')
+      } catch (err) {
+        assert.equal(err.code, ERROR_CODES.ERR_VALIDATION)
+        assert.match(err.message, /manifest path/i)
+      }
     })
 
-    it('should throw when the manifest does not exist', () => {
+    it('should throw when the manifest does not exist', async () => {
       sandbox.stub(uut.fs, 'existsSync').returns(false)
 
-      assert.throws(() => uut.load('/missing.json'), /Manifest not found/)
+      try {
+        await uut.load('/missing.json')
+        assert.fail('expected throw')
+      } catch (err) {
+        assert.equal(err.code, ERROR_CODES.ERR_FILE_NOT_FOUND)
+        assert.match(err.message, /Manifest not found/)
+      }
     })
 
-    it('should throw when the manifest is not valid JSON', () => {
+    it('should throw when the manifest is not valid JSON', async () => {
       sandbox.stub(uut.fs, 'existsSync').returns(true)
       sandbox.stub(uut.fs, 'readFileSync').returns('{')
 
-      assert.throws(() => uut.load('bad.json'), /Invalid JSON/)
+      try {
+        await uut.load('bad.json')
+        assert.fail('expected throw')
+      } catch (err) {
+        assert.equal(err.code, ERROR_CODES.ERR_VALIDATION)
+        assert.match(err.message, /Invalid JSON/)
+      }
+    })
+
+    it('should read and parse a manifest from stdin when path is -', async () => {
+      const stream = Readable.from([Buffer.from('{"items":[{"file":"a.png"}]}')])
+      const stdinManifest = new BulkManifest({ stdin: stream })
+
+      assert.deepEqual(await stdinManifest.load('-'), { items: [{ file: 'a.png' }] })
+
+      const strStream = Readable.from(['{"items":[]}'])
+      const stdinStrManifest = new BulkManifest({ stdin: strStream })
+      assert.deepEqual(await stdinStrManifest.load('-'), { items: [] })
+    })
+
+    it('should throw ERR_VALIDATION when stdin is a TTY', async () => {
+      const ttyStream = Readable.from([])
+      ttyStream.isTTY = true
+      const stdinManifest = new BulkManifest({ stdin: ttyStream })
+
+      try {
+        await stdinManifest.load('-')
+        assert.fail('expected throw')
+      } catch (err) {
+        assert.equal(err.code, ERROR_CODES.ERR_VALIDATION)
+        assert.include(err.message, 'No manifest piped to stdin')
+      }
+    })
+
+    it('should throw ERR_VALIDATION when stdin is empty', async () => {
+      const emptyStream = Readable.from(['   '])
+      const stdinManifest = new BulkManifest({ stdin: emptyStream })
+
+      try {
+        await stdinManifest.load('-')
+        assert.fail('expected throw')
+      } catch (err) {
+        assert.equal(err.code, ERROR_CODES.ERR_VALIDATION)
+        assert.include(err.message, 'empty')
+      }
+    })
+
+    it('should throw ERR_VALIDATION when stdin contains invalid JSON', async () => {
+      const badStream = Readable.from(['{broken'])
+      const stdinManifest = new BulkManifest({ stdin: badStream })
+
+      try {
+        await stdinManifest.load('-')
+        assert.fail('expected throw')
+      } catch (err) {
+        assert.equal(err.code, ERROR_CODES.ERR_VALIDATION)
+        assert.include(err.message, 'Invalid JSON in manifest from stdin')
+      }
     })
   })
 
@@ -81,17 +155,25 @@ describe('#bulk-manifest.js', () => {
       assert.throws(() => uut.validate({ items }), /more than 10/)
     })
 
-    it('should reject a non-string collection', () => {
+    it('should reject a non-string collection or defaultThumbnail', () => {
       assert.throws(
         () => uut.validate({ collection: 42, items: [{}] }),
         /collection.*string/
       )
+      assert.throws(
+        () => uut.validate({ defaultThumbnail: 42, items: [{}] }),
+        /defaultThumbnail.*string/
+      )
     })
 
-    it('should require item file and thumbnail strings', () => {
+    it('should require item file string and allow omitted thumbnail', () => {
       assert.throws(() => uut.validate({ items: [{}] }), /file must be a string/)
+      sandbox.stub(uut.fs, 'existsSync').returns(true)
+      const [item] = uut.validate({ items: [{ file: '/a.png' }] })
+      assert.isNull(item.thumbnail)
+
       assert.throws(
-        () => uut.validate({ items: [{ file: '/a.png' }] }),
+        () => uut.validate({ items: [{ file: '/a.png', thumbnail: 123 }] }),
         /thumbnail must be a string/
       )
     })
@@ -136,7 +218,7 @@ describe('#bulk-manifest.js', () => {
       assert.equal(item.address, 'addr-1')
     })
 
-    it('should reject non-boolean flags and non-object overrides', () => {
+    it('should reject non-boolean flags, non-object overrides, and invalid policy fields', () => {
       sandbox.stub(uut.fs, 'existsSync').returns(true)
 
       assert.throws(
@@ -151,11 +233,28 @@ describe('#bulk-manifest.js', () => {
         () => uut.validate({ items: [{ file: '/a.png', thumbnail: '/t.png', customData: 'x' }] }),
         /customData must be an object/
       )
+      assert.throws(
+        () => uut.validate({ items: [{ file: '/a.png', allowResale: 'yes' }] }),
+        /allowResale must be a boolean/
+      )
+      assert.throws(
+        () => uut.validate({ items: [{ file: '/a.png', maxCopies: 0 }] }),
+        /positive integer/
+      )
+      assert.throws(
+        () => uut.validate({ items: [{ file: '/a.png', customData: { maxCopies: -2 } }] }),
+        /positive integer/
+      )
+      assert.throws(
+        () => uut.validate({ items: [{ file: '/a.png', nsfw: false, explicit: true }] }),
+        /conflicting/
+      )
     })
 
-    it('should accept explicit strings, booleans, and object overrides', () => {
+    it('should accept explicit strings, booleans, policy fields, and object overrides', () => {
       sandbox.stub(uut.fs, 'existsSync').returns(true)
       const [item] = uut.validate({
+        defaultThumbnail: '/brand.png',
         items: [{
           file: '/a.png',
           thumbnail: '/t.png',
@@ -164,10 +263,12 @@ describe('#bulk-manifest.js', () => {
           public: true,
           addToGallery: true,
           nsfw: false,
+          maxCopies: 10,
+          allowResale: true,
           url: 'https://u',
           description: 'd',
           metadata: { schemaVersion: 2 },
-          customData: { ticker: 'Z' }
+          customData: { ticker: 'Z', maxCopies: 5 }
         }]
       })
 
@@ -175,8 +276,10 @@ describe('#bulk-manifest.js', () => {
       assert.equal(item.address, 'addr')
       assert.equal(item.public, true)
       assert.equal(item.addToGallery, true)
+      assert.equal(item.maxCopies, 10)
+      assert.equal(item.allowResale, true)
       assert.deepEqual(item.metadata, { schemaVersion: 2 })
-      assert.deepEqual(item.customData, { ticker: 'Z' })
+      assert.deepEqual(item.customData, { ticker: 'Z', maxCopies: 5 })
     })
 
     it('should reject a non-string title and a non-object item', () => {
@@ -202,14 +305,16 @@ describe('#bulk-manifest.js', () => {
   })
 
   describe('#buildCreateItems', () => {
-    it('should shape API items with metadata and custom data', () => {
+    it('should shape API items with metadata, policies, and custom data', () => {
       const items = [normalizedItem({
         address: 'addr-1',
         public: true,
         addToGallery: true,
         url: 'https://tokentiger.com',
         description: 'About',
-        nsfw: true,
+        nsfw: false,
+        maxCopies: 10,
+        allowResale: true,
         metadata: { meta: { filePreview: 'thumb-id' } },
         customData: { ticker: 'CUSTOM' }
       })]
@@ -238,10 +343,24 @@ describe('#bulk-manifest.js', () => {
 
       assert.equal(out.customData.issuerUrl, 'https://tokentiger.com')
       assert.equal(out.customData.about, 'About')
-      assert.equal(out.customData.nsfw, true)
+      assert.equal(out.customData.nsfw, false)
+      assert.equal(out.customData.maxCopies, 10)
+      assert.equal(out.customData.allowResale, true)
       assert.equal(out.customData.ticker, 'CUSTOM')
       assert.equal(out.customData.userData.currentUrl, 'https://tokentiger.com')
       assert.deepEqual(out.customData.userData.templateMetadata, {})
+    })
+
+    it('should omit isPubliclyAvailable and force addToGallery false for NSFW items', () => {
+      const [out] = uut.buildCreateItems({
+        items: [normalizedItem({ nsfw: true, public: true, addToGallery: true, metadata: { isPubliclyAvailable: true } })],
+        projectId: 'p',
+        userId: 'u'
+      })
+
+      assert.equal(out.addToGallery, false)
+      assert.equal(out.customData.nsfw, true)
+      assert.equal('isPubliclyAvailable' in out.metadata, false)
     })
 
     it('should use uploaded names when present', () => {
@@ -275,15 +394,19 @@ describe('#bulk-manifest.js', () => {
         userId: 'u'
       })
       assert.equal(bare.customData.ticker, 'NFT')
+      assert.equal(bare.customData.allowResale, false)
+      assert.equal('maxCopies' in bare.customData, false)
       assert.equal(bare.metadata.meta.emailOwner, '')
 
       assert.equal(out.metadata.meta.emailOwner, '')
       assert.equal(out.customData.userData.extra, 1)
       assert.deepEqual(out.customData.userData.templateMetadata, {})
+      assert.deepEqual(uut.buildCustomData().ticker, 'NFT')
     })
 
     it('should require items, projectId, and userId', () => {
       assert.throws(() => uut.buildCreateItems({}), /items must be an array/)
+      assert.throws(() => uut.buildCreateItems(), /items must be an array/)
       assert.throws(
         () => uut.buildCreateItems({ items: [], userId: 'u' }),
         /projectId must be a string/
@@ -298,18 +421,29 @@ describe('#bulk-manifest.js', () => {
   describe('#buildAppendItems', () => {
     it('should return only file, thumbnail, and title', () => {
       const out = uut.buildAppendItems({
-        items: [normalizedItem({ address: 'ignored', addToGallery: true })]
+        items: [
+          normalizedItem({ address: 'ignored', addToGallery: true }),
+          normalizedItem({ thumbnail: undefined })
+        ]
       })
 
-      assert.deepEqual(out, [{
-        file: '/art/one.png',
-        thumbnail: '/art/one-thumb.png',
-        title: 'One'
-      }])
+      assert.deepEqual(out, [
+        {
+          file: '/art/one.png',
+          thumbnail: '/art/one-thumb.png',
+          title: 'One'
+        },
+        {
+          file: '/art/one.png',
+          thumbnail: null,
+          title: 'One'
+        }
+      ])
     })
 
     it('should require an items array', () => {
       assert.throws(() => uut.buildAppendItems({}), /items must be an array/)
+      assert.throws(() => uut.buildAppendItems(), /items must be an array/)
     })
   })
 

@@ -4,6 +4,8 @@
 
 import config from '../../config/index.js'
 import AppUtils from '../lib/app-utils.js'
+import { CliError, ERROR_CODES } from '../lib/errors.js'
+import CliOutput from '../lib/output.js'
 
 import axios from 'axios'
 
@@ -14,18 +16,19 @@ class CreateSharableCollection {
     this.config = config
     this.axios = axios
     this.appUtils = appUtils
+    this.output = new CliOutput()
     this.run = this.run.bind(this)
   }
 
-  async run (flags) {
+  async run (flags = {}) {
     try {
       this.validateFlags(flags)
 
       const filename = 'user.json'
-      const session = await this.appUtils.getSessionInfo(filename)
+      const session = await this.appUtils.getSessionInfo(filename, { quiet: this.output.isJson(flags) })
       const jwt = session.JWT
       if (!jwt) {
-        throw new Error('No JWT in session. Run login first.')
+        throw new CliError(ERROR_CODES.ERR_AUTH, 'No JWT in session. Run login first.')
       }
 
       const collectionLabel = flags.name.trim()
@@ -51,12 +54,13 @@ class CreateSharableCollection {
       )
       const data = res.data
       if (!data?.success || !data.user?._id) {
-        throw new Error('Failed to create sharable collection.')
+        throw new CliError(ERROR_CODES.ERR_API, 'Failed to create sharable collection.')
       }
 
       const list = data.user.nftSharedCollections
       if (!Array.isArray(list) || list.length === 0) {
-        throw new Error(
+        throw new CliError(
+          ERROR_CODES.ERR_API,
           'Server response did not include the new sharable collection.'
         )
       }
@@ -65,35 +69,41 @@ class CreateSharableCollection {
       session.user = { ...session.user, ...data.user }
       await this.appUtils.saveUserData(filename, session)
 
-      console.log('Sharable collection created successfully.')
-      if (created.collectionLabel != null) {
-        console.log(`Label: ${created.collectionLabel}`)
+      if (this.output.isJson(flags)) {
+        // Explicit allowlist: never expose created.wif
+        this.output.success('create-sharable-collection', {
+          publicId: created.publicId != null ? String(created.publicId) : null,
+          label: created.collectionLabel != null ? String(created.collectionLabel) : collectionLabel,
+          bchAddress: created.bchAddress != null ? String(created.bchAddress) : null,
+          isPublic: Boolean(created.isPublic)
+        }, flags)
+      } else {
+        console.log('Sharable collection created successfully.')
+        if (created.collectionLabel != null) {
+          console.log(`Label: ${created.collectionLabel}`)
+        }
+        if (created.publicId != null) {
+          console.log(`Id: ${created.publicId}`)
+        }
+        if (created.bchAddress != null) {
+          console.log(`BCH address: ${created.bchAddress}`)
+        }
+        console.log(`Public: ${created.isPublic ? 'yes' : 'no'}`)
       }
-      if (created.publicId != null) {
-        console.log(`Id: ${created.publicId}`)
-      }
-      if (created.bchAddress != null) {
-        console.log(`BCH address: ${created.bchAddress}`)
-      }
-      console.log(`Public: ${created.isPublic ? 'yes' : 'no'}`)
 
       return true
     } catch (err) {
-      if (err.response?.data) {
-        console.log(JSON.stringify(err.response.data, null, 2))
-      } else if (err.message) {
-        console.log(err.message)
-      } else {
-        console.log('Error in create-sharable-collection/run(): ', err)
-      }
-
+      this.output.error('create-sharable-collection', err, flags, 'create-sharable-collection/run()')
       return 0
     }
   }
 
-  validateFlags (flags) {
+  validateFlags (flags = {}) {
     if (!flags.name || String(flags.name).trim() === '') {
-      throw new Error('You must provide a collection name with -n / --name.')
+      throw new CliError(
+        ERROR_CODES.ERR_VALIDATION,
+        'You must provide a collection name with -n / --name.'
+      )
     }
     return true
   }

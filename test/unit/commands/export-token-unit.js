@@ -197,5 +197,29 @@ describe('#export-token.js', () => {
         403
       )
     })
+
+    it('should emit JSON envelope for single, array, and null txid results', async () => {
+      const log = sandbox.stub(console, 'log')
+      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(mockSessionCheckBalance)
+      const post = sandbox.stub(uut.axios, 'post')
+      post.onCall(0).resolves({ data: { success: true, result: ['tx-single'] } })
+      post.onCall(1).resolves({ data: { success: true, result: ['tx-1', 'tx-2'] } })
+      post.onCall(2).resolves({ data: { success: true, result: 'tx-str' } })
+      post.onCall(3).resolves({ data: { success: true } })
+
+      assert.equal(await uut.run({ ...FLAGS_BASE, json: true }), true)
+      assert.equal(JSON.parse(log.getCall(0).args[0]).data.txid, 'tx-single')
+
+      assert.equal(await uut.run({ ...FLAGS_BASE, json: true }), true)
+      assert.deepEqual(JSON.parse(log.getCall(1).args[0]).data.txid, ['tx-1', 'tx-2'])
+
+      assert.equal(await uut.run({ ...FLAGS_BASE, json: true }), true)
+      assert.equal(JSON.parse(log.getCall(2).args[0]).data.txid, 'tx-str')
+
+      assert.equal(await uut.run({ ...FLAGS_BASE, json: true }), true)
+      assert.isNull(JSON.parse(log.getCall(3).args[0]).data.txid)
+
+      assert.equal(await uut.run(), 0)
+    })
   })
 })

@@ -1,5 +1,6 @@
 /*
-  Manifest loading, validation, and payload shaping for bulk tokenization.
+  Manifest loading (file or stdin via '-'), validation, and payload shaping
+  for bulk tokenization.
 
   The pearson-api bulk endpoints accept at most 10 items per batch. Create
   items may carry metadata and customData; append items inherit project,
@@ -10,6 +11,9 @@
 
 import fs from 'fs'
 import path from 'path'
+
+import { CliError, ERROR_CODES } from './errors.js'
+import { parseMaxCopies, resolveExplicitFlag } from './token-policy.js'
 
 const MAX_ITEMS = 10
 const BULK_STATUSES = ['queued', 'processing', 'completed', 'failed']
@@ -34,7 +38,7 @@ function titleFromPath (filePath) {
 function optionalString (value, fallback, field, index) {
   if (value === undefined || value === null) return fallback
   if (typeof value !== 'string') {
-    throw new Error(`items[${index}].${field} must be a string.`)
+    throw new CliError(ERROR_CODES.ERR_VALIDATION, `items[${index}].${field} must be a string.`)
   }
   return value
 }
@@ -42,7 +46,7 @@ function optionalString (value, fallback, field, index) {
 function optionalBoolean (value, fallback, field, index) {
   if (value === undefined || value === null) return fallback
   if (typeof value !== 'boolean') {
-    throw new Error(`items[${index}].${field} must be a boolean.`)
+    throw new CliError(ERROR_CODES.ERR_VALIDATION, `items[${index}].${field} must be a boolean.`)
   }
   return value
 }
@@ -50,14 +54,23 @@ function optionalBoolean (value, fallback, field, index) {
 function optionalObject (value, field, index) {
   if (value === undefined || value === null) return {}
   if (!isPlainObject(value)) {
-    throw new Error(`items[${index}].${field} must be an object.`)
+    throw new CliError(ERROR_CODES.ERR_VALIDATION, `items[${index}].${field} must be an object.`)
   }
   return value
+}
+
+async function readStreamUtf8 (stream) {
+  const chunks = []
+  for await (const chunk of stream) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk)
+  }
+  return Buffer.concat(chunks).toString('utf8')
 }
 
 class BulkManifest {
   constructor (localConfig = {}) {
     this.fs = localConfig.fs ?? fs
+    this.stdin = localConfig.stdin ?? process.stdin
     this.maxItems = localConfig.maxItems ?? MAX_ITEMS
 
     this.load = this.load.bind(this)
@@ -69,37 +82,77 @@ class BulkManifest {
     this.buildCustomData = this.buildCustomData.bind(this)
   }
 
-  load (manifestPath) {
+  async load (manifestPath) {
     if (!manifestPath || typeof manifestPath !== 'string') {
-      throw new Error('You must provide a manifest path with -m / --manifest.')
+      throw new CliError(
+        ERROR_CODES.ERR_VALIDATION,
+        'You must provide a manifest path with -m / --manifest.'
+      )
     }
+
+    if (manifestPath === '-') {
+      if (this.stdin.isTTY) {
+        throw new CliError(
+          ERROR_CODES.ERR_VALIDATION,
+          'No manifest piped to stdin. Pipe JSON to stdin or pass a file path to -m.'
+        )
+      }
+      const raw = await readStreamUtf8(this.stdin)
+      if (raw.trim() === '') {
+        throw new CliError(ERROR_CODES.ERR_VALIDATION, 'Manifest from stdin is empty.')
+      }
+      try {
+        return JSON.parse(raw)
+      } catch (err) {
+        throw new CliError(
+          ERROR_CODES.ERR_VALIDATION,
+          `Invalid JSON in manifest from stdin: ${err.message}`
+        )
+      }
+    }
+
     if (!this.fs.existsSync(manifestPath)) {
-      throw new Error(`Manifest not found: ${manifestPath}`)
+      throw new CliError(ERROR_CODES.ERR_FILE_NOT_FOUND, `Manifest not found: ${manifestPath}`)
     }
 
     const raw = this.fs.readFileSync(manifestPath, 'utf8')
     try {
       return JSON.parse(raw)
     } catch (err) {
-      throw new Error(`Invalid JSON in manifest ${manifestPath}: ${err.message}`)
+      throw new CliError(
+        ERROR_CODES.ERR_VALIDATION,
+        `Invalid JSON in manifest ${manifestPath}: ${err.message}`
+      )
     }
   }
 
   validate (manifest) {
     if (!isPlainObject(manifest)) {
-      throw new Error('Manifest must be a JSON object.')
+      throw new CliError(ERROR_CODES.ERR_VALIDATION, 'Manifest must be a JSON object.')
     }
     if (!Array.isArray(manifest.items)) {
-      throw new Error("Manifest property 'items' must be an array.")
+      throw new CliError(ERROR_CODES.ERR_VALIDATION, "Manifest property 'items' must be an array.")
     }
     if (manifest.items.length === 0) {
-      throw new Error("Manifest property 'items' must not be empty.")
+      throw new CliError(ERROR_CODES.ERR_VALIDATION, "Manifest property 'items' must not be empty.")
     }
     if (manifest.items.length > this.maxItems) {
-      throw new Error(`A batch cannot contain more than ${this.maxItems} items.`)
+      throw new CliError(
+        ERROR_CODES.ERR_VALIDATION,
+        `A batch cannot contain more than ${this.maxItems} items.`
+      )
     }
     if (manifest.collection !== undefined && typeof manifest.collection !== 'string') {
-      throw new Error("Manifest property 'collection' must be a string.")
+      throw new CliError(
+        ERROR_CODES.ERR_VALIDATION,
+        "Manifest property 'collection' must be a string."
+      )
+    }
+    if (manifest.defaultThumbnail !== undefined && typeof manifest.defaultThumbnail !== 'string') {
+      throw new CliError(
+        ERROR_CODES.ERR_VALIDATION,
+        "Manifest property 'defaultThumbnail' must be a string."
+      )
     }
 
     return manifest.items.map((item, index) => this.validateItem(item, index))
@@ -107,27 +160,62 @@ class BulkManifest {
 
   validateItem (item, index) {
     if (!isPlainObject(item)) {
-      throw new Error(`items[${index}] must be an object.`)
+      throw new CliError(ERROR_CODES.ERR_VALIDATION, `items[${index}] must be an object.`)
     }
 
     const file = item.file
-    const thumbnail = item.thumbnail
     if (!file || typeof file !== 'string') {
-      throw new Error(`items[${index}].file must be a string.`)
-    }
-    if (!thumbnail || typeof thumbnail !== 'string') {
-      throw new Error(`items[${index}].thumbnail must be a string.`)
+      throw new CliError(ERROR_CODES.ERR_VALIDATION, `items[${index}].file must be a string.`)
     }
     if (!this.fs.existsSync(file)) {
-      throw new Error(`items[${index}].file not found: ${file}`)
+      throw new CliError(ERROR_CODES.ERR_FILE_NOT_FOUND, `items[${index}].file not found: ${file}`)
     }
-    if (!this.fs.existsSync(thumbnail)) {
-      throw new Error(`items[${index}].thumbnail not found: ${thumbnail}`)
+
+    let thumbnail = null
+    if (item.thumbnail !== undefined && item.thumbnail !== null && item.thumbnail !== '') {
+      if (typeof item.thumbnail !== 'string') {
+        throw new CliError(
+          ERROR_CODES.ERR_VALIDATION,
+          `items[${index}].thumbnail must be a string.`
+        )
+      }
+      if (!this.fs.existsSync(item.thumbnail)) {
+        throw new CliError(
+          ERROR_CODES.ERR_FILE_NOT_FOUND,
+          `items[${index}].thumbnail not found: ${item.thumbnail}`
+        )
+      }
+      thumbnail = item.thumbnail
     }
 
     const title = optionalString(item.title, titleFromPath(file), 'title', index)
     const rawAddress = item.address !== undefined ? item.address : item.destAddr
     const address = optionalString(rawAddress, '', 'address', index)
+    const metadata = optionalObject(item.metadata, 'metadata', index)
+    const customData = optionalObject(item.customData, 'customData', index)
+
+    const nsfw = resolveExplicitFlag({
+      nsfw: item.nsfw,
+      explicit: item.explicit,
+      customDataNsfw: customData.nsfw,
+      label: `items[${index}]`
+    })
+
+    const maxCopies = parseMaxCopies(item.maxCopies, `items[${index}].maxCopies`)
+    if (customData.maxCopies !== undefined) {
+      parseMaxCopies(customData.maxCopies, `items[${index}].customData.maxCopies`)
+    }
+
+    let allowResale
+    if (item.allowResale !== undefined && item.allowResale !== null) {
+      if (typeof item.allowResale !== 'boolean') {
+        throw new CliError(
+          ERROR_CODES.ERR_VALIDATION,
+          `items[${index}].allowResale must be a boolean.`
+        )
+      }
+      allowResale = item.allowResale
+    }
 
     return {
       file,
@@ -138,21 +226,23 @@ class BulkManifest {
       addToGallery: optionalBoolean(item.addToGallery, false, 'addToGallery', index),
       url: optionalString(item.url, '', 'url', index),
       description: optionalString(item.description, '', 'description', index),
-      nsfw: optionalBoolean(item.nsfw, false, 'nsfw', index),
-      metadata: optionalObject(item.metadata, 'metadata', index),
-      customData: optionalObject(item.customData, 'customData', index)
+      nsfw,
+      maxCopies,
+      allowResale,
+      metadata,
+      customData
     }
   }
 
   buildCreateItems ({ items, projectId, userId, email } = {}) {
     if (!Array.isArray(items)) {
-      throw new Error('items must be an array.')
+      throw new CliError(ERROR_CODES.ERR_VALIDATION, 'items must be an array.')
     }
     if (!projectId || typeof projectId !== 'string') {
-      throw new Error('projectId must be a string.')
+      throw new CliError(ERROR_CODES.ERR_VALIDATION, 'projectId must be a string.')
     }
     if (!userId || typeof userId !== 'string') {
-      throw new Error('userId must be a string.')
+      throw new CliError(ERROR_CODES.ERR_VALIDATION, 'userId must be a string.')
     }
 
     return items.map((item) => ({
@@ -162,18 +252,18 @@ class BulkManifest {
       title: item.title,
       metadata: this.buildMetadata({ item, projectId, userId, email }),
       customData: this.buildCustomData(item),
-      addToGallery: Boolean(item.addToGallery),
+      addToGallery: item.nsfw ? false : Boolean(item.addToGallery),
       destAddr: item.address || null
     }))
   }
 
   buildAppendItems ({ items } = {}) {
     if (!Array.isArray(items)) {
-      throw new Error('items must be an array.')
+      throw new CliError(ERROR_CODES.ERR_VALIDATION, 'items must be an array.')
     }
     return items.map((item) => ({
       file: item.file,
-      thumbnail: item.thumbnail,
+      thumbnail: item.thumbnail ?? null,
       title: item.title
     }))
   }
@@ -192,13 +282,16 @@ class BulkManifest {
         emailOwner: email || ''
       }
     }
-    if (item.public) {
+    if (item.public && !item.nsfw) {
       base.isPubliclyAvailable = true
     }
 
     const overrides = item.metadata || {}
     const merged = Object.assign({}, base, overrides)
     merged.meta = Object.assign({}, base.meta, overrides.meta || {})
+    if (item.nsfw) {
+      delete merged.isPubliclyAvailable
+    }
     return merged
   }
 
@@ -208,13 +301,20 @@ class BulkManifest {
       currentUrl: item.url || '',
       templateMetadata: {}
     }
-    const merged = Object.assign({}, {
+    const baseCustomData = {
       issuerUrl: item.url || '',
       nsfw: Boolean(item.nsfw),
       about: item.description || '',
       ticker: 'NFT',
+      allowResale: Boolean(item.allowResale),
       userData: baseUserData
-    }, raw)
+    }
+    if (item.maxCopies !== undefined) {
+      baseCustomData.maxCopies = item.maxCopies
+    }
+
+    const merged = Object.assign({}, baseCustomData, raw)
+    merged.nsfw = Boolean(item.nsfw || raw.nsfw)
     merged.userData = Object.assign(
       {},
       baseUserData,

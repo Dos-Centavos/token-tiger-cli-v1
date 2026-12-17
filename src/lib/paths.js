@@ -12,6 +12,14 @@ export const projectRoot = path.join(__dirname, '..', '..')
 
 export const userDataDir = path.join(projectRoot, 'user-data')
 
+export const assetsDir = path.join(projectRoot, 'assets')
+
+export const thumbnailsDir = path.join(assetsDir, 'thumbnails')
+
+export const draftsDir = path.join(userDataDir, 'drafts')
+
+export const outboxDir = path.join(userDataDir, 'outbox')
+
 export function userDataFilePath (name) {
   return path.join(userDataDir, name)
 }

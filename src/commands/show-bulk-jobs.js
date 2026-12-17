@@ -12,6 +12,8 @@ import Table from 'cli-table'
 import config from '../../config/index.js'
 import AppUtils from '../lib/app-utils.js'
 import { BULK_STATUSES } from '../lib/bulk-manifest.js'
+import { CliError, ERROR_CODES } from '../lib/errors.js'
+import CliOutput from '../lib/output.js'
 
 const appUtils = new AppUtils()
 
@@ -21,6 +23,7 @@ class ShowBulkJobs {
     this.axios = axios
     this.appUtils = appUtils
     this.Table = Table
+    this.output = new CliOutput()
 
     this.run = this.run.bind(this)
     this.validateFlags = this.validateFlags.bind(this)
@@ -28,47 +31,73 @@ class ShowBulkJobs {
     this.fetchJobs = this.fetchJobs.bind(this)
     this.printBatches = this.printBatches.bind(this)
     this.printItems = this.printItems.bind(this)
-    this.printError = this.printError.bind(this)
   }
 
-  async run (flags) {
+  async run (flags = {}) {
     try {
       this.validateFlags(flags)
-      const { base, jwt, userId } = await this.loadSession()
+      const { base, jwt, userId } = await this.loadSession(flags)
 
       const params = {}
       if (flags.status) params.status = flags.status
       if (flags.project) params.projectId = flags.project
 
       const data = await this.fetchJobs(base, jwt, userId, params)
+
+      if (this.output.isJson(flags)) {
+        this.output.success('show-bulk-jobs', {
+          batches: data.batches.map((b) => ({
+            batchId: String(b.batchId ?? ''),
+            projectId: String(b.projectId ?? ''),
+            queued: Number(b.queued ?? 0),
+            processing: Number(b.processing ?? 0),
+            completed: Number(b.completed ?? 0),
+            failed: Number(b.failed ?? 0),
+            itemCount: Number(b.itemCount ?? 0)
+          })),
+          items: data.items.map((item) => ({
+            batchId: String(item.batchId ?? ''),
+            title: String(item.title ?? ''),
+            status: String(item.status ?? ''),
+            payloadId: item.payloadId ?? null,
+            txid: item.txid ?? null,
+            error: item.error ?? null
+          }))
+        }, flags)
+        return true
+      }
+
       this.printBatches(data.batches)
       this.printItems(data.items)
       return true
     } catch (err) {
-      this.printError(err, 'show-bulk-jobs/run()')
+      this.output.error('show-bulk-jobs', err, flags, 'show-bulk-jobs/run()')
       return 0
     }
   }
 
   validateFlags (flags = {}) {
     if (flags.status && !BULK_STATUSES.includes(flags.status)) {
-      throw new Error(`--status must be one of: ${BULK_STATUSES.join(', ')}.`)
+      throw new CliError(
+        ERROR_CODES.ERR_VALIDATION,
+        `--status must be one of: ${BULK_STATUSES.join(', ')}.`
+      )
     }
     if (flags.project !== undefined && typeof flags.project !== 'string') {
-      throw new Error('--project must be a string.')
+      throw new CliError(ERROR_CODES.ERR_VALIDATION, '--project must be a string.')
     }
     return true
   }
 
-  async loadSession () {
-    const session = await this.appUtils.getSessionInfo('user.json')
+  async loadSession (flags = {}) {
+    const session = await this.appUtils.getSessionInfo('user.json', { quiet: this.output.isJson(flags) })
     const jwt = session.JWT
     const userId = session.user?._id ?? session.user?.id
     if (!jwt) {
-      throw new Error('No JWT in session. Run login first.')
+      throw new CliError(ERROR_CODES.ERR_AUTH, 'No JWT in session. Run login first.')
     }
     if (!userId) {
-      throw new Error('No user id in session. Run login again.')
+      throw new CliError(ERROR_CODES.ERR_AUTH, 'No user id in session. Run login again.')
     }
     const base = this.config.apiBaseUrl.replace(/\/$/, '')
     return { base, jwt, userId: String(userId), session }
@@ -87,7 +116,7 @@ class ShowBulkJobs {
     )
     const data = res.data
     if (!data?.success) {
-      throw new Error('Could not load bulk jobs.')
+      throw new CliError(ERROR_CODES.ERR_API, 'Could not load bulk jobs.')
     }
     return {
       items: Array.isArray(data.items) ? data.items : [],
@@ -140,16 +169,6 @@ class ShowBulkJobs {
       }
     }
     console.log(table.toString())
-  }
-
-  printError (err, context) {
-    if (err.response?.data) {
-      console.log(JSON.stringify(err.response.data, null, 2))
-    } else if (err.message) {
-      console.log(err.message)
-    } else {
-      console.log(`Error in ${context}: `, err)
-    }
   }
 }
 

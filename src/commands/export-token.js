@@ -6,6 +6,8 @@
 import config from '../../config/index.js'
 import AppUtils from '../lib/app-utils.js'
 import { classifyCollectionTokenId } from '../lib/collection-id.js'
+import { CliError, ERROR_CODES } from '../lib/errors.js'
+import CliOutput from '../lib/output.js'
 
 import axios from 'axios'
 
@@ -17,7 +19,8 @@ function validateDestinationAddress (address) {
     !s.startsWith('simpleledger:') &&
     !s.startsWith('bitcoincash:')
   ) {
-    throw new Error(
+    throw new CliError(
+      ERROR_CODES.ERR_VALIDATION,
       'Destination must be a simpleledger: or bitcoincash: address.'
     )
   }
@@ -29,10 +32,11 @@ class ExportToken {
     this.config = config
     this.axios = axios
     this.appUtils = appUtils
+    this.output = new CliOutput()
     this.run = this.run.bind(this)
   }
 
-  async run (flags) {
+  async run (flags = {}) {
     try {
       this.validateFlags(flags)
 
@@ -41,10 +45,10 @@ class ExportToken {
       const slpAddress = validateDestinationAddress(flags.address)
 
       const filename = 'user.json'
-      const session = await this.appUtils.getSessionInfo(filename)
+      const session = await this.appUtils.getSessionInfo(filename, { quiet: this.output.isJson(flags) })
       const jwt = session.JWT
       if (!jwt) {
-        throw new Error('No JWT in session. Run login first.')
+        throw new CliError(ERROR_CODES.ERR_AUTH, 'No JWT in session. Run login first.')
       }
 
       const base = this.config.apiBaseUrl.replace(/\/$/, '')
@@ -65,7 +69,6 @@ class ExportToken {
           },
           { headers }
         )
-        console.log(`Export from collection ${classified.id}`)
       } else {
         res = await this.axios.post(
           `${base}/token/export/sharable`,
@@ -76,10 +79,32 @@ class ExportToken {
           },
           { headers }
         )
-        console.log(`Export from sharable collection (publicId ${classified.id})`)
       }
 
       const data = res.data
+      if (this.output.isJson(flags)) {
+        let txid = null
+        if (data?.result != null) {
+          txid = Array.isArray(data.result)
+            ? (data.result.length === 1 ? data.result[0] : data.result)
+            : String(data.result)
+        }
+        this.output.success('export-token', {
+          kind: classified.kind,
+          collectionId: classified.id,
+          tokenId,
+          address: slpAddress,
+          txid
+        }, flags)
+        return true
+      }
+
+      if (classified.kind === 'collection') {
+        console.log(`Export from collection ${classified.id}`)
+      } else {
+        console.log(`Export from sharable collection (publicId ${classified.id})`)
+      }
+
       console.log('Export successful. Transaction ID:')
       if (data?.result != null) {
         const r = data.result
@@ -90,27 +115,20 @@ class ExportToken {
 
       return true
     } catch (err) {
-      if (err.response?.data) {
-        console.log(JSON.stringify(err.response.data, null, 2))
-      } else if (err.message) {
-        console.log(err.message)
-      } else {
-        console.log('Error in export-token/run(): ', err)
-      }
-
+      this.output.error('export-token', err, flags, 'export-token/run()')
       return 0
     }
   }
 
-  validateFlags (flags) {
+  validateFlags (flags = {}) {
     if (!flags.collection || String(flags.collection).trim() === '') {
-      throw new Error('You must provide -c / --collection <id>.')
+      throw new CliError(ERROR_CODES.ERR_VALIDATION, 'You must provide -c / --collection <id>.')
     }
     if (!flags.tokenId || String(flags.tokenId).trim() === '') {
-      throw new Error('You must provide -t / --token-id <tokenId>.')
+      throw new CliError(ERROR_CODES.ERR_VALIDATION, 'You must provide -t / --token-id <tokenId>.')
     }
     if (!flags.address || String(flags.address).trim() === '') {
-      throw new Error('You must provide -a / --address <address>.')
+      throw new CliError(ERROR_CODES.ERR_VALIDATION, 'You must provide -a / --address <address>.')
     }
     validateDestinationAddress(flags.address)
     return true

@@ -240,5 +240,42 @@ describe('#show-bulk-batch.js', () => {
       assert.equal(result, 0)
       sinon.assert.calledWith(console.log, 'Error in show-bulk-batch/run(): ', bare)
     })
+
+    it('should emit JSON envelope for one-shot, watch completion, and watch timeout', async () => {
+      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
+      sandbox.stub(uut.appUtils, 'sleep').resolves()
+
+      const fetch = sandbox.stub(uut, 'fetchBatch')
+      fetch.onCall(0).resolves({ batchId: 'b1', items: [{ title: 'One', status: 'queued' }, {}] })
+      fetch.onCall(1).resolves(batchWith('completed'))
+      fetch.onCall(2).resolves(batchWith('queued'))
+
+      assert.equal(await uut.run({ batch: 'b1', json: true }), true)
+      const oneShot = JSON.parse(console.log.getCall(0).args[0])
+      assert.equal(oneShot.ok, true)
+      assert.equal(oneShot.data.batchId, 'b1')
+      assert.equal(oneShot.data.terminal, false)
+      assert.equal(oneShot.data.timedOut, false)
+
+      assert.equal(await uut.run({ batch: 'b1', watch: true, json: true }), true)
+      const watchOk = JSON.parse(console.log.getCall(1).args[0])
+      assert.equal(watchOk.ok, true)
+      assert.equal(watchOk.data.terminal, true)
+
+      sandbox.stub(uut, 'now')
+        .onFirstCall().returns(0)
+        .onSecondCall().returns(5000)
+      assert.equal(await uut.run({ batch: 'b1', watch: true, timeout: '1', json: true }), 0)
+      const watchTimeout = JSON.parse(console.log.getCall(2).args[0])
+      assert.equal(watchTimeout.ok, false)
+      assert.equal(watchTimeout.error.code, 'ERR_TIMEOUT')
+      assert.equal(watchTimeout.error.details.timedOut, true)
+
+      const sparse = uut.formatBatchData({})
+      assert.equal(sparse.batchId, '')
+      assert.deepEqual(sparse.items, [])
+
+      assert.equal(await uut.run(), 0)
+    })
   })
 })

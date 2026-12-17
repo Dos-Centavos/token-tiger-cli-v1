@@ -219,5 +219,40 @@ describe('#show-collection-tokens.js', () => {
 
       assert.equal(result, 0)
     })
+
+    it('should emit JSON envelope in --json mode', async () => {
+      const log = sandbox.stub(console, 'log')
+      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(mockSessionCheckBalance)
+      sandbox.stub(uut.axios, 'post').resolves({
+        data: {
+          success: true,
+          tokens: [{ tokenId: 'tok1', qty: '1', name: 'A' }]
+        }
+      })
+
+      const result = await uut.run({
+        id: '69fb91a82d63e03eba122f9d',
+        json: true
+      })
+
+      assert.equal(result, true)
+      sinon.assert.calledOnce(log)
+      assert.deepEqual(JSON.parse(log.firstCall.args[0]), {
+        ok: true,
+        command: 'show-collection-tokens',
+        data: {
+          kind: 'collection',
+          id: '69fb91a82d63e03eba122f9d',
+          tokens: [{ tokenId: 'tok1', qty: '1', label: 'A' }]
+        }
+      })
+
+      assert.equal(await uut.run(), 0)
+
+      log.resetHistory()
+      uut.axios.post.resolves({ data: { success: true, tokens: 'not-an-array' } })
+      assert.equal(await uut.run({ id: '69fb91a82d63e03eba122f9d', json: true }), true)
+      assert.deepEqual(JSON.parse(log.firstCall.args[0]).data.tokens, [])
+    })
   })
 })

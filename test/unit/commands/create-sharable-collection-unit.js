@@ -200,5 +200,60 @@ describe('#create-sharable-collection.js', () => {
         sinon.match.instanceOf(Error)
       )
     })
+
+    it('should emit allowlisted JSON envelope without wif and handle missing fields', async () => {
+      const log = sandbox.stub(console, 'log')
+      sandbox.stub(uut.appUtils, 'getSessionInfo').callsFake(async () => ({
+        ...mockSessionCheckBalance,
+        user: { ...mockSessionCheckBalance.user }
+      }))
+      sandbox.stub(uut.appUtils, 'saveUserData').resolves()
+      const post = sandbox.stub(uut.axios, 'post')
+      post.onFirstCall().resolves({
+        data: {
+          success: true,
+          user: successUser('u1', [{
+            publicId: '777',
+            collectionLabel: 'Share A',
+            bchAddress: 'bitcoincash:q...',
+            isPublic: true,
+            wif: 'L1SECRET'
+          }])
+        }
+      })
+      post.onSecondCall().resolves({
+        data: {
+          success: true,
+          user: successUser('u1', [{}])
+        }
+      })
+
+      const ok1 = await uut.run({ name: 'Share A', public: true, json: true })
+      assert.equal(ok1, true)
+      const raw1 = log.firstCall.args[0]
+      assert.notInclude(raw1, 'L1SECRET')
+      assert.deepEqual(JSON.parse(raw1), {
+        ok: true,
+        command: 'create-sharable-collection',
+        data: {
+          publicId: '777',
+          label: 'Share A',
+          bchAddress: 'bitcoincash:q...',
+          isPublic: true
+        }
+      })
+
+      log.resetHistory()
+      const ok2 = await uut.run({ name: 'Fallback Label', json: true })
+      assert.equal(ok2, true)
+      assert.deepEqual(JSON.parse(log.firstCall.args[0]).data, {
+        publicId: null,
+        label: 'Fallback Label',
+        bchAddress: null,
+        isPublic: false
+      })
+
+      assert.equal(await uut.run(), 0)
+    })
   })
 })
