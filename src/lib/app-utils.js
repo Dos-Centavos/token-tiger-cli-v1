@@ -22,7 +22,7 @@ class AppUtils {
     return new Promise(resolve => setTimeout(resolve, ms))
   }
 
-  async getSessionInfo (filename) {
+  async getSessionInfo (filename, { quiet = false } = {}) {
     try {
       if (!filename) throw new Error('filename must be a string!')
 
@@ -42,7 +42,7 @@ class AppUtils {
 
       return userInf
     } catch (err) {
-      if (err.code !== 'EEXIT') console.log('Error in getJWT().')
+      if (err.code !== 'EEXIT' && !quiet) console.log('Error in getJWT().')
       throw err
     }
   }

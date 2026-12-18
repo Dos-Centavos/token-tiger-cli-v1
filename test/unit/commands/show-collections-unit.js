@@ -323,5 +323,83 @@ describe('#show-collections.js', () => {
         JSON.stringify({ error: 'Unauthorized' }, null, 2)
       )
     })
+
+    it('should push exactly 5 cells for empty sharableTable placeholder row', async () => {
+      sandbox.stub(console, 'log')
+      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(mockSessionCheckBalance)
+      const get = sandbox.stub(uut.axios, 'get')
+      get.onFirstCall().resolves({ data: { projects: [] } })
+      get.onSecondCall().resolves({ data: { nftSharedCollections: [] } })
+
+      const pushedRows = []
+      const OrigTable = uut.Table
+      uut.Table = function FakeTable (opts) {
+        const t = new OrigTable(opts)
+        const origPush = t.push.bind(t)
+        t.push = (...rows) => {
+          pushedRows.push({ cols: opts.head.length, rows })
+          return origPush(...rows)
+        }
+        return t
+      }
+      try {
+        const result = await uut.run()
+        assert.equal(result, true)
+        const sharableEntry = pushedRows.find((e) => e.cols === 5)
+        assert.isDefined(sharableEntry)
+        assert.equal(sharableEntry.rows[0].length, 5)
+      } finally {
+        uut.Table = OrigTable
+      }
+    })
+
+    it('should emit allowlisted JSON in --json mode without leaking wif', async () => {
+      const log = sandbox.stub(console, 'log')
+      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(mockSessionCheckBalance)
+      const get = sandbox.stub(uut.axios, 'get')
+      get.onFirstCall().resolves({
+        data: {
+          projects: [
+            { _id: 'p1', projectLabel: 'Mine', tokensType: 1, owner: 'user-id-1' },
+            { owner: 'user-id-1' }
+          ]
+        }
+      })
+      get.onSecondCall().resolves({
+        data: {
+          nftSharedCollections: [
+            {
+              publicId: '99',
+              collectionLabel: 'Share',
+              bchAddress: 'bitcoincash:q...',
+              isPublic: true,
+              hidden: false,
+              wif: 'L1SUPERSECRET'
+            },
+            {}
+          ]
+        }
+      })
+
+      const result = await uut.run({ json: true })
+
+      assert.equal(result, true)
+      sinon.assert.calledOnce(log)
+      const raw = log.firstCall.args[0]
+      assert.notInclude(raw, 'L1SUPERSECRET')
+      assert.notInclude(raw, 'wif')
+      const parsed = JSON.parse(raw)
+      assert.equal(parsed.ok, true)
+      assert.equal(parsed.command, 'show-collections')
+      assert.equal(parsed.data.collections.length, 2)
+      assert.equal(parsed.data.sharableCollections.length, 2)
+      assert.deepEqual(parsed.data.sharableCollections[0], {
+        publicId: '99',
+        label: 'Share',
+        bchAddress: 'bitcoincash:q...',
+        isPublic: true,
+        hidden: false
+      })
+    })
   })
 })

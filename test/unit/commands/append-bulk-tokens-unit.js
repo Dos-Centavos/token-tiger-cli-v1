@@ -28,6 +28,8 @@ function item (overrides = {}) {
     url: '',
     description: '',
     nsfw: false,
+    maxCopies: undefined,
+    allowResale: undefined,
     metadata: {},
     customData: {},
     ...overrides
@@ -52,6 +54,7 @@ describe('#append-bulk-tokens.js', () => {
         () => uut.validateFlags({ manifest: 'm.json' }),
         /batch id/i
       )
+      assert.throws(() => uut.validateFlags(), /batch id/i)
     })
 
     it('should require a manifest path', () => {
@@ -63,10 +66,23 @@ describe('#append-bulk-tokens.js', () => {
   })
 
   describe('#run', () => {
-    it('should upload files and append only file names and title', async () => {
+    function stubBase (items = [item()], rawManifest = { items: [{}] }) {
       sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut.manifest, 'load').returns({ items: [{}] })
-      sandbox.stub(uut.manifest, 'validate').returns([item()])
+      sandbox.stub(uut.manifest, 'load').resolves(rawManifest)
+      sandbox.stub(uut.manifest, 'validate').returns(items)
+      sandbox.stub(uut.creditUtils, 'fetchAvailableCredits').resolves(10)
+      sandbox.stub(uut.thumbnailResolver, 'resolve').resolves({
+        filePath: '/art/two-thumb.png',
+        displayLabel: '/art/two-thumb.png',
+        source: 'explicit',
+        isTemp: false,
+        tempDir: null
+      })
+      sandbox.stub(uut.thumbnailResolver, 'cleanup')
+    }
+
+    it('should upload files and append only file names and title', async () => {
+      stubBase()
       const get = sandbox.stub(uut.axios, 'get').resolves({
         data: { success: true, batchId: 'b1', items: [{ title: 'old' }] }
       })
@@ -98,10 +114,65 @@ describe('#append-bulk-tokens.js', () => {
       })
     })
 
+    it('should emit JSON envelope on live append and support --skip-balance-check', async () => {
+      stubBase()
+      sandbox.stub(uut.axios, 'get').resolves({
+        data: { success: true, batchId: 'b1', items: [{ title: 'old' }] }
+      })
+      sandbox.stub(uut.uploader, 'upload').resolves('f.png')
+      sandbox.stub(uut.axios, 'post').resolves({
+        data: { success: true, batchId: 'b1', itemCount: 1, status: 'queued' }
+      })
+
+      const result = await uut.run({
+        batch: 'b1',
+        manifest: 'batch.json',
+        skipBalanceCheck: true,
+        json: true
+      })
+
+      assert.equal(result, true)
+      sinon.assert.notCalled(uut.creditUtils.fetchAvailableCredits)
+      const parsed = JSON.parse(console.log.firstCall.args[0])
+      assert.deepEqual(parsed, {
+        ok: true,
+        command: 'append-bulk-tokens',
+        data: {
+          dryRun: false,
+          batchId: 'b1',
+          appendedCount: 1,
+          estimatedCredits: 1,
+          status: 'queued'
+        }
+      })
+    })
+
+    it('should reject appending explicit/NSFW items with ERR_POLICY_CONFLICT', async () => {
+      stubBase([item({ nsfw: true })])
+      const upload = sandbox.stub(uut.uploader, 'upload')
+
+      const result = await uut.run({ batch: 'b1', manifest: 'batch.json', json: true })
+
+      assert.equal(result, 0)
+      sinon.assert.notCalled(upload)
+      const parsed = JSON.parse(console.log.firstCall.args[0])
+      assert.equal(parsed.error.code, 'ERR_POLICY_CONFLICT')
+    })
+
+    it('should warn in human mode when append item specifies policy overrides', async () => {
+      stubBase([item({ public: true, maxCopies: 5 })])
+      sandbox.stub(uut.axios, 'get').resolves({
+        data: { success: true, batchId: 'b1', items: [] }
+      })
+
+      const result = await uut.run({ batch: 'b1', manifest: 'batch.json', dryRun: true })
+
+      assert.equal(result, true)
+      sinon.assert.calledWith(console.log, sinon.match(/Warning: items\[0\] specifies/))
+    })
+
     it('should reject when the batch would exceed ten items', async () => {
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut.manifest, 'load').returns({ items: [{}] })
-      sandbox.stub(uut.manifest, 'validate').returns([item()])
+      stubBase()
       sandbox.stub(uut.axios, 'get').resolves({
         data: {
           success: true,
@@ -119,12 +190,27 @@ describe('#append-bulk-tokens.js', () => {
       sinon.assert.notCalled(post)
     })
 
-    it('should not upload or queue during a dry run', async () => {
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut.manifest, 'load').returns({ items: [{}] })
-      sandbox.stub(uut.manifest, 'validate').returns([item()])
+    it('should abort before upload when credit pre-flight detects insufficient credits', async () => {
+      stubBase()
+      uut.creditUtils.fetchAvailableCredits.resolves(0)
       sandbox.stub(uut.axios, 'get').resolves({
         data: { success: true, batchId: 'b1', items: [] }
+      })
+      const upload = sandbox.stub(uut.uploader, 'upload')
+
+      const result = await uut.run({ batch: 'b1', manifest: 'batch.json', json: true })
+
+      assert.equal(result, 0)
+      sinon.assert.notCalled(upload)
+      const parsed = JSON.parse(console.log.firstCall.args[0])
+      assert.equal(parsed.error.code, 'ERR_INSUFFICIENT_CREDITS')
+    })
+
+    it('should not upload or queue during a dry run and report credits in human and JSON modes', async () => {
+      stubBase()
+      uut.creditUtils.fetchAvailableCredits.resolves(0)
+      sandbox.stub(uut.axios, 'get').resolves({
+        data: { success: true, batchId: 'b1', items: [{ title: 'old' }] }
       })
       const upload = sandbox.stub(uut.uploader, 'upload')
       const post = sandbox.stub(uut.axios, 'post')
@@ -138,12 +224,35 @@ describe('#append-bulk-tokens.js', () => {
       assert.equal(result, true)
       sinon.assert.notCalled(upload)
       sinon.assert.notCalled(post)
+      sinon.assert.calledWith(console.log, sinon.match(/Warning: insufficient credits/))
+
+      console.log.resetHistory()
+      const resJson = await uut.run({
+        batch: 'b1',
+        manifest: 'batch.json',
+        dryRun: true,
+        json: true
+      })
+      assert.equal(resJson, true)
+      const parsed = JSON.parse(console.log.firstCall.args[0])
+      assert.equal(parsed.ok, true)
+      assert.equal(parsed.data.dryRun, true)
+      assert.equal(parsed.data.existingCount, 1)
+      assert.equal(parsed.data.appendCount, 1)
+      assert.equal(parsed.data.totalAfterAppend, 2)
+      assert.equal(parsed.data.sufficientCredits, false)
+
+      const resSkip = await uut.run({
+        batch: 'b1',
+        manifest: 'batch.json',
+        dryRun: true,
+        skipBalanceCheck: true
+      })
+      assert.equal(resSkip, true)
     })
 
     it('should return 0 when the batch cannot be loaded', async () => {
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut.manifest, 'load').returns({ items: [{}] })
-      sandbox.stub(uut.manifest, 'validate').returns([item()])
+      stubBase()
       sandbox.stub(uut.axios, 'get').resolves({ data: { success: false } })
       const upload = sandbox.stub(uut.uploader, 'upload')
 
@@ -165,9 +274,7 @@ describe('#append-bulk-tokens.js', () => {
     })
 
     it('should return 0 when the append request fails', async () => {
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut.manifest, 'load').returns({ items: [{}] })
-      sandbox.stub(uut.manifest, 'validate').returns([item()])
+      stubBase()
       sandbox.stub(uut.axios, 'get').resolves({
         data: { success: true, batchId: 'b1', items: [] }
       })
@@ -180,9 +287,12 @@ describe('#append-bulk-tokens.js', () => {
     })
 
     it('should treat a missing items list as empty and default the queue status', async () => {
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut.manifest, 'load').returns({ items: [{}] })
-      sandbox.stub(uut.manifest, 'validate').returns([item()])
+      stubBase()
+      uut.appUtils.getSessionInfo.resolves({
+        JWT: 'test-jwt',
+        user: { id: 'user-from-id', email: 'owner@example.com' },
+        projects: []
+      })
       sandbox.stub(uut, 'fetchBatch').resolves({ items: null })
       sandbox.stub(uut.uploader, 'upload').resolves('f.png')
       sandbox.stub(uut.axios, 'post').resolves({
@@ -196,9 +306,14 @@ describe('#append-bulk-tokens.js', () => {
     })
 
     it('should print blank plan cells when item fields are missing', async () => {
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut.manifest, 'load').returns({ items: [{}] })
-      sandbox.stub(uut.manifest, 'validate').returns([{}])
+      stubBase([{}])
+      uut.thumbnailResolver.resolve.resolves({
+        filePath: null,
+        displayLabel: undefined,
+        source: 'bundled-icon',
+        isTemp: false,
+        tempDir: null
+      })
       sandbox.stub(uut, 'fetchBatch').resolves({ items: [] })
 
       const result = await uut.run({
@@ -224,9 +339,7 @@ describe('#append-bulk-tokens.js', () => {
     })
 
     it('should print the response body when the append request errors', async () => {
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut.manifest, 'load').returns({ items: [{}] })
-      sandbox.stub(uut.manifest, 'validate').returns([item()])
+      stubBase()
       sandbox.stub(uut.axios, 'get').resolves({
         data: { success: true, batchId: 'b1', items: [] }
       })
@@ -252,6 +365,10 @@ describe('#append-bulk-tokens.js', () => {
 
       assert.equal(result, 0)
       sinon.assert.calledWith(console.log, 'Error in append-bulk-tokens/run(): ', bare)
+    })
+
+    it('should return 0 when called with no flags', async () => {
+      assert.equal(await uut.run(), 0)
     })
   })
 })

@@ -85,12 +85,55 @@ describe('#info.js', () => {
     })
 
     it('should return 0 on error', async () => {
-      sandbox.stub(console, 'error')
+      sandbox.stub(console, 'log')
       sandbox.stub(uut, 'validateFlags').throws(new Error('test error'))
 
       const result = await uut.run({})
 
       assert.equal(result, 0)
+    })
+
+    it('should emit JSON envelope in --json mode', async () => {
+      const log = sandbox.stub(console, 'log')
+      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves({
+        JWT: 'jwt-1',
+        user: { _id: 'u-1', email: 'a@b.com' }
+      })
+
+      const result = await uut.run({ json: true })
+
+      assert.equal(result, true)
+      sinon.assert.calledOnce(log)
+      const parsed = JSON.parse(log.firstCall.args[0])
+      assert.deepEqual(parsed, {
+        ok: true,
+        command: 'info',
+        data: {
+          apiBaseUrl: uut.config.apiBaseUrl,
+          loggedIn: true,
+          email: 'a@b.com',
+          userId: 'u-1'
+        }
+      })
+
+      log.resetHistory()
+      uut.appUtils.getSessionInfo.resolves({ JWT: 'jwt-1', user: { id: 'u-2' } })
+      await uut.run({ json: true })
+      assert.equal(JSON.parse(log.firstCall.args[0]).data.userId, 'u-2')
+      assert.isNull(JSON.parse(log.firstCall.args[0]).data.email)
+
+      log.resetHistory()
+      uut.appUtils.getSessionInfo.resolves({ JWT: 'jwt-1', user: {} })
+      await uut.run({ json: true })
+      assert.isNull(JSON.parse(log.firstCall.args[0]).data.userId)
+      await uut.resolveLoginState()
+    })
+
+    it('should work when run called with no args', async () => {
+      sandbox.stub(console, 'log')
+      sandbox.stub(uut, 'resolveLoginDisplay').resolves('not logged in')
+      sandbox.stub(uut, 'buildTable').returns('table')
+      assert.equal(await uut.run(), true)
     })
   })
 

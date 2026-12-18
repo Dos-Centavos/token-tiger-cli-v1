@@ -183,5 +183,34 @@ describe('#show-bulk-jobs.js', () => {
       assert.equal(result, 0)
       sinon.assert.calledWith(console.log, 'Error in show-bulk-jobs/run(): ', bare)
     })
+
+    it('should emit JSON envelope in --json mode', async () => {
+      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
+      sandbox.stub(uut.axios, 'get').resolves({
+        data: {
+          success: true,
+          batches: [
+            { batchId: 'b1', projectId: 'p1', queued: 1, processing: 0, completed: 0, failed: 0, itemCount: 1 },
+            {}
+          ],
+          items: [
+            { batchId: 'b1', title: 'One', status: 'queued', payloadId: 'p', txid: 't', error: null },
+            {}
+          ]
+        }
+      })
+
+      const result = await uut.run({ json: true })
+
+      assert.equal(result, true)
+      sinon.assert.calledOnce(console.log)
+      const parsed = JSON.parse(console.log.firstCall.args[0])
+      assert.equal(parsed.ok, true)
+      assert.equal(parsed.command, 'show-bulk-jobs')
+      assert.equal(parsed.data.batches.length, 2)
+      assert.equal(parsed.data.items.length, 2)
+
+      assert.equal(await uut.run(), true)
+    })
   })
 })

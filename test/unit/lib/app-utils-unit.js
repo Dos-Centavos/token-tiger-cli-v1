@@ -51,6 +51,19 @@ describe('#app-utils.js', () => {
       }
     })
 
+    it('should suppress getJWT error log when quiet is true', async () => {
+      const log = sandbox.stub(console, 'log')
+      sandbox.stub(uut.fs, 'existsSync').returns(false)
+
+      try {
+        await uut.getSessionInfo('user.json', { quiet: true })
+        assert.fail('expected throw')
+      } catch (err) {
+        assert.include(err.message, 'User data not found')
+      }
+      sinon.assert.notCalled(log)
+    })
+
     it('should return session and default projects when absent', async () => {
       sandbox.stub(uut.fs, 'existsSync').returns(true)
       sandbox.stub(uut.fs, 'readFileSync').returns(

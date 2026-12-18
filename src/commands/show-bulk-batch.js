@@ -12,6 +12,8 @@ import Table from 'cli-table'
 import config from '../../config/index.js'
 import AppUtils from '../lib/app-utils.js'
 import { BULK_STATUSES } from '../lib/bulk-manifest.js'
+import { CliError, ERROR_CODES } from '../lib/errors.js'
+import CliOutput from '../lib/output.js'
 
 const appUtils = new AppUtils()
 
@@ -21,6 +23,7 @@ class ShowBulkBatch {
     this.axios = axios
     this.appUtils = appUtils
     this.Table = Table
+    this.output = new CliOutput()
 
     this.run = this.run.bind(this)
     this.validateFlags = this.validateFlags.bind(this)
@@ -29,49 +32,60 @@ class ShowBulkBatch {
     this.watch = this.watch.bind(this)
     this.countStatuses = this.countStatuses.bind(this)
     this.isTerminal = this.isTerminal.bind(this)
+    this.formatBatchData = this.formatBatchData.bind(this)
     this.printBatch = this.printBatch.bind(this)
     this.now = this.now.bind(this)
-    this.printError = this.printError.bind(this)
   }
 
-  async run (flags) {
+  async run (flags = {}) {
     try {
       this.validateFlags(flags)
-      const { base, jwt } = await this.loadSession()
+      const { base, jwt } = await this.loadSession(flags)
 
       if (flags.watch) {
         return await this.watch(base, jwt, flags)
       }
 
       const data = await this.fetchBatch(base, jwt, flags.batch)
-      this.printBatch(data)
+      if (this.output.isJson(flags)) {
+        this.output.success(
+          'show-bulk-batch',
+          this.formatBatchData(data, { timedOut: false }),
+          flags
+        )
+      } else {
+        this.printBatch(data)
+      }
       return true
     } catch (err) {
-      this.printError(err, 'show-bulk-batch/run()')
+      this.output.error('show-bulk-batch', err, flags, 'show-bulk-batch/run()')
       return 0
     }
   }
 
   validateFlags (flags = {}) {
     if (!flags.batch || String(flags.batch).trim() === '') {
-      throw new Error('You must provide a batch id with -b / --batch.')
+      throw new CliError(ERROR_CODES.ERR_VALIDATION, 'You must provide a batch id with -b / --batch.')
     }
     const interval = Number(flags.interval ?? 15)
     if (!Number.isFinite(interval) || interval <= 0) {
-      throw new Error('--interval must be a positive number of seconds.')
+      throw new CliError(ERROR_CODES.ERR_VALIDATION, '--interval must be a positive number of seconds.')
     }
     const timeout = Number(flags.timeout ?? 0)
     if (!Number.isFinite(timeout) || timeout < 0) {
-      throw new Error('--timeout must be zero or a positive number of seconds.')
+      throw new CliError(
+        ERROR_CODES.ERR_VALIDATION,
+        '--timeout must be zero or a positive number of seconds.'
+      )
     }
     return true
   }
 
-  async loadSession () {
-    const session = await this.appUtils.getSessionInfo('user.json')
+  async loadSession (flags = {}) {
+    const session = await this.appUtils.getSessionInfo('user.json', { quiet: this.output.isJson(flags) })
     const jwt = session.JWT
     if (!jwt) {
-      throw new Error('No JWT in session. Run login first.')
+      throw new CliError(ERROR_CODES.ERR_AUTH, 'No JWT in session. Run login first.')
     }
     const base = this.config.apiBaseUrl.replace(/\/$/, '')
     return { base, jwt, session }
@@ -89,7 +103,7 @@ class ShowBulkBatch {
     )
     const data = res.data
     if (!data?.success || !Array.isArray(data.items)) {
-      throw new Error('Could not load the batch.')
+      throw new CliError(ERROR_CODES.ERR_API, 'Could not load the batch.')
     }
     return data
   }
@@ -102,18 +116,37 @@ class ShowBulkBatch {
     for (;;) {
       const data = await this.fetchBatch(base, jwt, flags.batch)
       const counts = this.countStatuses(data.items)
-      console.log(
+      this.output.log(
+        flags,
         `[show-bulk-batch] queued ${counts.queued} | processing ${counts.processing} | completed ${counts.completed} | failed ${counts.failed}`
       )
 
       if (this.isTerminal(data.items)) {
-        this.printBatch(data)
+        if (this.output.isJson(flags)) {
+          this.output.success(
+            'show-bulk-batch',
+            this.formatBatchData(data, { timedOut: false }),
+            flags
+          )
+        } else {
+          this.printBatch(data)
+        }
         return true
       }
 
       if (timeoutMs > 0 && this.now() - started >= timeoutMs) {
-        console.log('[show-bulk-batch] Timed out waiting for the batch to finish.')
-        this.printBatch(data)
+        if (this.output.isJson(flags)) {
+          const snapshot = this.formatBatchData(data, { timedOut: true })
+          const timeoutErr = new CliError(
+            ERROR_CODES.ERR_TIMEOUT,
+            'Timed out waiting for the batch to finish.',
+            { details: snapshot }
+          )
+          this.output.error('show-bulk-batch', timeoutErr, flags)
+        } else {
+          console.log('[show-bulk-batch] Timed out waiting for the batch to finish.')
+          this.printBatch(data)
+        }
         return 0
       }
 
@@ -133,6 +166,23 @@ class ShowBulkBatch {
   isTerminal (items) {
     const list = Array.isArray(items) ? items : []
     return list.every((item) => item && (item.status === 'completed' || item.status === 'failed'))
+  }
+
+  formatBatchData (data, { timedOut = false } = {}) {
+    const items = Array.isArray(data.items) ? data.items : []
+    return {
+      batchId: String(data.batchId ?? ''),
+      counts: this.countStatuses(items),
+      terminal: this.isTerminal(items),
+      timedOut: Boolean(timedOut),
+      items: items.map((item) => ({
+        title: String(item.title ?? ''),
+        status: String(item.status ?? ''),
+        payloadId: item.payloadId ?? null,
+        txid: item.txid ?? null,
+        error: item.error ?? null
+      }))
+    }
   }
 
   printBatch (data) {
@@ -164,16 +214,6 @@ class ShowBulkBatch {
 
   now () {
     return Date.now()
-  }
-
-  printError (err, context) {
-    if (err.response?.data) {
-      console.log(JSON.stringify(err.response.data, null, 2))
-    } else if (err.message) {
-      console.log(err.message)
-    } else {
-      console.log(`Error in ${context}: `, err)
-    }
   }
 }
 

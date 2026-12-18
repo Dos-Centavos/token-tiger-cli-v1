@@ -289,5 +289,28 @@ describe('#create-collection.js', () => {
         sinon.match.instanceOf(Error)
       )
     })
+
+    it('should emit JSON envelope on success and handle default flags', async () => {
+      const log = sandbox.stub(console, 'log')
+      const session = { JWT: 'j', projects: [], user: { _id: 'u1', projects: [] } }
+      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(session)
+      sandbox.stub(uut.appUtils, 'saveUserData').resolves()
+      sandbox.stub(uut.axios, 'post').resolves({
+        data: {
+          success: true,
+          project: { _id: 'col-1', projectLabel: 'Set 1', tokensType: 65 }
+        }
+      })
+
+      const result = await uut.run({ name: 'Set 1', tokensType: '65', json: true })
+      assert.equal(result, true)
+      assert.deepEqual(JSON.parse(log.firstCall.args[0]), {
+        ok: true,
+        command: 'create-collection',
+        data: { collectionId: 'col-1', label: 'Set 1', tokensType: 65 }
+      })
+
+      assert.equal(await uut.run(), 0)
+    })
   })
 })

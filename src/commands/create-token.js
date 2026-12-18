@@ -1,45 +1,32 @@
 /*
   Create an NFT — mirrors token-tiger-v1 create-nft flow:
-  Tus upload → POST /macro/metadata/ (thumbnail, then asset) → POST /token/tokenize-payload/
+  Credit pre-flight → auto-thumbnail resolution → Tus upload →
+  POST /macro/metadata/ (thumbnail, then asset) → POST /token/tokenize-payload/
 */
 
 import fs from 'fs'
 import path from 'path'
 
-import { Upload } from 'tus-js-client'
+import axios from 'axios'
 
 import config from '../../config/index.js'
 import AppUtils from '../lib/app-utils.js'
-
-import axios from 'axios'
+import {
+  assertSufficientCredits,
+  CREDIT_COST_PER_MINT,
+  fetchAvailableCredits
+} from '../lib/credit-utils.js'
+import { CliError, ERROR_CODES } from '../lib/errors.js'
+import CliOutput from '../lib/output.js'
+import ThumbnailResolver from '../lib/thumbnail-resolver.js'
+import { validateSingleTokenPolicy } from '../lib/token-policy.js'
+import TusUploader from '../lib/tus-upload.js'
 
 const appUtils = new AppUtils()
 
 const TOKENS_TYPE_NFT = 1
 
 const STEP_TOTAL = 9
-
-function logStep (n, message) {
-  console.log(`[create-token] Step ${n}/${STEP_TOTAL}: ${message}`)
-}
-
-function guessFileType (filePath) {
-  const ext = path.extname(filePath).toLowerCase()
-  const map = {
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.gif': 'image/gif',
-    '.webp': 'image/webp',
-    '.pdf': 'application/pdf',
-    '.zip': 'application/zip',
-    '.mp4': 'video/mp4',
-    '.webm': 'video/webm',
-    '.mp3': 'audio/mpeg',
-    '.wav': 'audio/wav'
-  }
-  return map[ext] || 'application/octet-stream'
-}
 
 function fileDataExtensions (filePath) {
   const ext = path.extname(filePath).replace(/^\./, '').toLowerCase()
@@ -117,164 +104,235 @@ class CreateToken {
     this.axios = axios
     this.appUtils = appUtils
     this.fs = fs
-    this.TusUpload = Upload
+    this.uploader = new TusUploader()
+    this.thumbnailResolver = new ThumbnailResolver()
+    this.output = new CliOutput()
+    this.creditUtils = { fetchAvailableCredits, assertSufficientCredits }
     this.run = this.run.bind(this)
   }
 
-  async run (flags) {
+  logStep (flags, n, message) {
+    this.output.log(flags, `[create-token] Step ${n}/${STEP_TOTAL}: ${message}`)
+  }
+
+  async run (flags = {}) {
+    const generatedTemps = []
     try {
-      this.validateFlags(flags)
-      logStep(1, 'Validating input and loading session')
+      try {
+        this.validateFlags(flags)
+        const policy = validateSingleTokenPolicy(flags)
+        this.logStep(flags, 1, 'Validating input and loading session')
 
-      const filename = 'user.json'
-      const session = await this.appUtils.getSessionInfo(filename)
-      const jwt = session.JWT
-      const user = session.user
-      if (!jwt) {
-        throw new Error('No JWT in session. Run login first.')
-      }
-      if (!user?._id && !user?.id) {
-        throw new Error('No user id in session. Run login again.')
-      }
-
-      const base = this.config.apiBaseUrl.replace(/\/$/, '')
-      const userId = user._id ?? user.id
-
-      logStep(2, 'Resolving collection')
-      const { projectId, projectLabel } = await this.resolveCollectionId({
-        base,
-        jwt,
-        flags,
-        session,
-        user
-      })
-      console.log(`[create-token] Collection: "${projectLabel}" (${projectId})`)
-      const tusEndpoint = `${base}/files`
-      const mainLabel = path.basename(flags.file)
-      const mainBytes = this.fs.statSync(flags.file).size
-      logStep(3, `Uploading main asset "${mainLabel}" (${mainBytes} bytes) to ${tusEndpoint}`)
-      const mainName = await this.tusUpload({
-        filePath: flags.file,
-        endpoint: tusEndpoint,
-        jwt,
-        label: 'main asset'
-      })
-      console.log(`[create-token] Main upload finished (${mainName})`)
-
-      const thumbLabel = path.basename(flags.thumbnail)
-      const thumbBytes = this.fs.statSync(flags.thumbnail).size
-      logStep(4, `Uploading thumbnail "${thumbLabel}" (${thumbBytes} bytes)`)
-      const thumbName = await this.tusUpload({
-        filePath: flags.thumbnail,
-        endpoint: tusEndpoint,
-        jwt,
-        label: 'thumbnail'
-      })
-      console.log(`[create-token] Thumbnail upload finished (${thumbName})`)
-
-      logStep(5, 'Creating thumbnail metadata (POST /macro/metadata/)')
-      const thumbMeta = this.buildMetadataModel({
-        title: `thumbnail-${flags.name}`,
-        projectId,
-        filePath: flags.thumbnail,
-        userId,
-        email: user.email,
-        isThumbnail: true,
-        isPubliclyAvailable: undefined
-      })
-
-      const thumbRes = await this.newMacroPayload(base, jwt, {
-        metadata: thumbMeta,
-        encryptionFileName: thumbName,
-        ignoreEncryption: true
-      })
-      if (!thumbRes?.success) {
-        throw new Error('Thumbnail metadata creation failed.')
-      }
-      console.log(`[create-token] Thumbnail metadata id: ${thumbRes.metadataId}`)
-
-      logStep(6, 'Creating asset metadata (POST /macro/metadata/)')
-      const mainMeta = this.buildMetadataModel({
-        title: flags.name,
-        projectId,
-        filePath: flags.file,
-        userId,
-        email: user.email,
-        isThumbnail: false,
-        isPubliclyAvailable: Boolean(flags.public),
-        filePreview: thumbRes.metadataId
-      })
-
-      const mainRes = await this.newMacroPayload(base, jwt, {
-        metadata: mainMeta,
-        encryptionFileName: mainName,
-        ignoreEncryption: true
-      })
-      if (!mainRes?.success) {
-        throw new Error('Asset metadata creation failed.')
-      }
-      console.log(`[create-token] Asset metadata id: ${mainRes.metadataId}`)
-
-      const includeGallery = !flags.skipGallery
-      const customData = {
-        issuerUrl: flags.url ?? '',
-        nsfw: Boolean(flags.nsfw),
-        gallery: includeGallery,
-        about: flags.description ?? '',
-        ticker: 'NFT',
-        userData: {
-          currentUrl: flags.url ?? '',
-          templateMetadata: {}
+        const filename = 'user.json'
+        const session = await this.appUtils.getSessionInfo(filename, { quiet: this.output.isJson(flags) })
+        const jwt = session.JWT
+        const user = session.user
+        if (!jwt) {
+          throw new CliError(ERROR_CODES.ERR_AUTH, 'No JWT in session. Run login first.')
         }
-      }
+        if (!user?._id && !user?.id) {
+          throw new CliError(ERROR_CODES.ERR_AUTH, 'No user id in session. Run login again.')
+        }
 
-      logStep(7, 'Tokenizing payload / minting NFT (POST /token/tokenize-payload/)')
-      const tokenRes = await this.tokenizePayload(base, jwt, {
-        payloadId: mainRes.metadataId,
-        customData,
-        address: flags.address,
-        isNFT: true
-      })
-      if (!tokenRes?.success || !tokenRes.txid) {
-        throw new Error('Token creation failed.')
-      }
-      console.log(`[create-token] Tokenize response ok, txid: ${tokenRes.txid}`)
+        const base = this.config.apiBaseUrl.replace(/\/$/, '')
+        const userId = user._id ?? user.id
 
-      if (includeGallery && this.config.inboxGalleryId) {
-        logStep(8, 'Adding token to inbox gallery (POST /gallery/nft/add)')
-        await this.addTokenToInboxGallery(base, jwt, tokenRes.txid)
-        console.log('[create-token] Gallery add finished')
-      } else {
-        logStep(8, includeGallery
-          ? 'Skipping inbox gallery (set TOKEN_TIGER_INBOX_GALLERY to enable)'
-          : 'Skipping inbox gallery (--skip-gallery)')
-      }
+        if (!flags.skipBalanceCheck) {
+          const availableCredits = await this.creditUtils.fetchAvailableCredits(
+            this.axios,
+            base,
+            jwt,
+            userId
+          )
+          this.creditUtils.assertSufficientCredits({
+            availableCredits,
+            requiredCredits: CREDIT_COST_PER_MINT
+          })
+        }
 
-      logStep(9, 'Done')
-      console.log('NFT created successfully.')
-      console.log(`Token id (txid): ${tokenRes.txid}`)
-      return true
+        this.logStep(flags, 2, 'Resolving collection')
+        const { projectId, projectLabel } = await this.resolveCollectionId({
+          base,
+          jwt,
+          flags,
+          session,
+          user
+        })
+        this.output.log(flags, `[create-token] Collection: "${projectLabel}" (${projectId})`)
+
+        const resolvedThumb = await this.thumbnailResolver.resolve({
+          assetPath: flags.file,
+          explicitThumbnail: flags.thumbnail,
+          defaultThumbnail: flags.defaultThumbnail,
+          dryRun: false
+        })
+        generatedTemps.push(resolvedThumb)
+
+        const tusEndpoint = `${base}/files`
+        const mainLabel = path.basename(flags.file)
+        const mainBytes = this.fs.statSync(flags.file).size
+        this.logStep(flags, 3, `Uploading main asset "${mainLabel}" (${mainBytes} bytes) to ${tusEndpoint}`)
+        const mainName = await this.uploader.upload({
+          filePath: flags.file,
+          endpoint: tusEndpoint,
+          jwt,
+          label: 'main asset',
+          quiet: this.output.isJson(flags)
+        })
+        this.output.log(flags, `[create-token] Main upload finished (${mainName})`)
+
+        const thumbLabel = path.basename(resolvedThumb.filePath)
+        const thumbBytes = this.fs.statSync(resolvedThumb.filePath).size
+        this.logStep(
+          flags,
+          4,
+        `Uploading thumbnail "${thumbLabel}" (${thumbBytes} bytes, source: ${resolvedThumb.source})`
+        )
+        const thumbName = await this.uploader.upload({
+          filePath: resolvedThumb.filePath,
+          endpoint: tusEndpoint,
+          jwt,
+          label: 'thumbnail',
+          quiet: this.output.isJson(flags)
+        })
+        this.output.log(flags, `[create-token] Thumbnail upload finished (${thumbName})`)
+
+        this.logStep(flags, 5, 'Creating thumbnail metadata (POST /macro/metadata/)')
+        const thumbMeta = this.buildMetadataModel({
+          title: `thumbnail-${flags.name}`,
+          projectId,
+          filePath: resolvedThumb.filePath,
+          userId,
+          email: user.email,
+          isThumbnail: true,
+          isPubliclyAvailable: undefined
+        })
+
+        const thumbRes = await this.newMacroPayload(base, jwt, {
+          metadata: thumbMeta,
+          encryptionFileName: thumbName,
+          ignoreEncryption: true
+        })
+        if (!thumbRes?.success) {
+          throw new CliError(ERROR_CODES.ERR_API, 'Thumbnail metadata creation failed.')
+        }
+        this.output.log(flags, `[create-token] Thumbnail metadata id: ${thumbRes.metadataId}`)
+
+        this.logStep(flags, 6, 'Creating asset metadata (POST /macro/metadata/)')
+        const mainMeta = this.buildMetadataModel({
+          title: flags.name,
+          projectId,
+          filePath: flags.file,
+          userId,
+          email: user.email,
+          isThumbnail: false,
+          isPubliclyAvailable: policy.public,
+          filePreview: thumbRes.metadataId
+        })
+
+        const mainRes = await this.newMacroPayload(base, jwt, {
+          metadata: mainMeta,
+          encryptionFileName: mainName,
+          ignoreEncryption: true
+        })
+        if (!mainRes?.success) {
+          throw new CliError(ERROR_CODES.ERR_API, 'Asset metadata creation failed.')
+        }
+        this.output.log(flags, `[create-token] Asset metadata id: ${mainRes.metadataId}`)
+
+        const includeGallery = !flags.skipGallery && !policy.nsfw
+        const customData = {
+          issuerUrl: flags.url ?? '',
+          nsfw: policy.nsfw,
+          gallery: includeGallery,
+          about: flags.description ?? '',
+          ticker: 'NFT',
+          allowResale: policy.allowResale,
+          userData: {
+            currentUrl: flags.url ?? '',
+            templateMetadata: {}
+          }
+        }
+        if (policy.maxCopies !== undefined) {
+          customData.maxCopies = policy.maxCopies
+        }
+
+        this.logStep(flags, 7, 'Tokenizing payload / minting NFT (POST /token/tokenize-payload/)')
+        const tokenRes = await this.tokenizePayload(base, jwt, {
+          payloadId: mainRes.metadataId,
+          customData,
+          address: flags.address,
+          isNFT: true
+        })
+        if (!tokenRes?.success || !tokenRes.txid) {
+          throw new CliError(ERROR_CODES.ERR_API, 'Token creation failed.')
+        }
+        this.output.log(flags, `[create-token] Tokenize response ok, txid: ${tokenRes.txid}`)
+
+        let addedToGallery = false
+        if (includeGallery && this.config.inboxGalleryId) {
+          this.logStep(flags, 8, 'Adding token to inbox gallery (POST /gallery/nft/add)')
+          await this.addTokenToInboxGallery(base, jwt, tokenRes.txid)
+          addedToGallery = true
+          this.output.log(flags, '[create-token] Gallery add finished')
+        } else if (policy.nsfw) {
+          this.logStep(flags, 8, 'Skipping inbox gallery (disabled for explicit/NSFW content)')
+        } else {
+          this.logStep(flags, 8, includeGallery
+            ? 'Skipping inbox gallery (set TOKEN_TIGER_INBOX_GALLERY to enable)'
+            : 'Skipping inbox gallery (--skip-gallery)')
+        }
+
+        this.logStep(flags, 9, 'Done')
+
+        if (this.output.isJson(flags)) {
+          this.output.success('create-token', {
+            txid: tokenRes.txid,
+            collectionId: projectId,
+            collectionLabel: projectLabel,
+            payloadId: mainRes.metadataId,
+            thumbnailPayloadId: thumbRes.metadataId,
+            thumbnailSource: resolvedThumb.source,
+            policies: {
+              maxCopies: policy.maxCopies ?? null,
+              allowResale: policy.allowResale,
+              nsfw: policy.nsfw,
+              public: policy.public,
+              addedToGallery
+            }
+          }, flags)
+        } else {
+          console.log('NFT created successfully.')
+          console.log(`Token id (txid): ${tokenRes.txid}`)
+        }
+        return true
+      } finally {
+        this.thumbnailResolver.cleanup(generatedTemps)
+      }
     } catch (err) {
-      if (err.response?.data) {
-        console.log(JSON.stringify(err.response.data, null, 2))
-      } else if (err.message) {
-        console.log(err.message)
-      } else {
-        console.log('Error in create-token/run(): ', err)
-      }
+      this.output.error('create-token', err, flags, 'create-token/run()')
       return 0
     }
   }
 
-  validateFlags (flags) {
+  validateFlags (flags = {}) {
     if (!flags.name || flags.name === '') {
-      throw new Error('You must provide a token name with -n / --name.')
+      throw new CliError(
+        ERROR_CODES.ERR_VALIDATION,
+        'You must provide a token name with -n / --name.'
+      )
     }
     if (!flags.file || !this.fs.existsSync(flags.file)) {
-      throw new Error(`Main asset file not found: ${flags.file || '(missing)'}`)
+      throw new CliError(
+        ERROR_CODES.ERR_FILE_NOT_FOUND,
+        `Main asset file not found: ${flags.file || '(missing)'}`
+      )
     }
-    if (!flags.thumbnail || !this.fs.existsSync(flags.thumbnail)) {
-      throw new Error(`Thumbnail file not found: ${flags.thumbnail || '(missing)'}`)
+    if (flags.thumbnail && !this.fs.existsSync(flags.thumbnail)) {
+      throw new CliError(
+        ERROR_CODES.ERR_FILE_NOT_FOUND,
+        `Thumbnail file not found: ${flags.thumbnail}`
+      )
     }
     return true
   }
@@ -289,7 +347,7 @@ class CreateToken {
     return res.data?.projects ?? []
   }
 
-  async resolveCollectionId ({ base, jwt, flags, session, user }) {
+  async resolveCollectionId ({ base, jwt, flags = {}, session, user }) {
     const provided = flags.collection && String(flags.collection).trim() !== ''
     if (provided) {
       const projectId = String(flags.collection).trim()
@@ -299,18 +357,20 @@ class CreateToken {
         ? apiProjects.find((p) => p && String(p._id) === projectId)
         : null
       if (!match) {
-        throw new Error(`Collection not found: ${projectId}`)
+        throw new CliError(ERROR_CODES.ERR_VALIDATION, `Collection not found: ${projectId}`)
       }
       const ownerId = resolveProjectOwnerId(match)
       const userProjectIds = mergeUserProjectIds(session)
       if (ownerId != null) {
         if (ownerId !== userIdStr) {
-          throw new Error(
+          throw new CliError(
+            ERROR_CODES.ERR_AUTH,
             `Collection "${match.projectLabel || projectId}" is not owned by the logged-in user.`
           )
         }
       } else if (!userProjectIds.has(projectId)) {
-        throw new Error(
+        throw new CliError(
+          ERROR_CODES.ERR_AUTH,
           `Collection "${match.projectLabel || projectId}" is not in your account.`
         )
       }
@@ -318,7 +378,7 @@ class CreateToken {
       return { projectId, projectLabel }
     }
 
-    console.log('[create-token] Fetching collections from the API')
+    this.output.log(flags, '[create-token] Fetching collections from the API')
     const apiProjects = await this.fetchUserProjects(base, jwt)
     const userProjectIds = mergeUserProjectIds(session)
     const userId = user._id ?? user.id
@@ -334,22 +394,25 @@ class CreateToken {
       return { projectId: last._id, projectLabel }
     }
 
-    console.log('[create-token] No NFT collections on account; creating a new one')
+    this.output.log(flags, '[create-token] No NFT collections on account; creating a new one')
 
     const email = user.email
     if (!email || String(email).trim() === '') {
-      throw new Error(
+      throw new CliError(
+        ERROR_CODES.ERR_VALIDATION,
         'No collections found and no email on account. Pass -c / --collection <id> or log in with a user that has an email.'
       )
     }
 
     const newCollectionLabel = usernameFromEmail(email)
     if (!newCollectionLabel) {
-      throw new Error(
+      throw new CliError(
+        ERROR_CODES.ERR_VALIDATION,
         'Could not derive a username from email for the collection label. Pass -c / --collection <id>.'
       )
     }
-    console.log(
+    this.output.log(
+      flags,
       `[create-token] Creating new collection with label: ${newCollectionLabel}`
     )
 
@@ -370,7 +433,7 @@ class CreateToken {
     )
     const data = res.data
     if (!data?.success || !data.project?._id) {
-      throw new Error('Failed to create default collection.')
+      throw new CliError(ERROR_CODES.ERR_API, 'Failed to create default collection.')
     }
     const id = data.project._id
 
@@ -426,39 +489,6 @@ class CreateToken {
       metadata.isPubliclyAvailable = Boolean(isPubliclyAvailable)
     }
     return metadata
-  }
-
-  tusUpload ({ filePath, endpoint, jwt, label = 'file' }) {
-    const size = this.fs.statSync(filePath).size
-    const stream = this.fs.createReadStream(filePath)
-    const basename = path.basename(filePath)
-    const filetype = guessFileType(filePath)
-
-    return new Promise((resolve, reject) => {
-      // Pass the fs ReadStream directly — tus-js-client wraps it via FileSource when
-      // stream.path is set. Do not use StreamSource here (openFile rejects it).
-      const upload = new this.TusUpload(stream, {
-        endpoint,
-        uploadSize: size,
-        metadata: {
-          filename: basename,
-          filetype
-        },
-        headers: {
-          Authorization: `Bearer ${jwt}`
-        },
-        retryDelays: [0, 3000, 5000, 10000],
-        chunkSize: 5 * 1024 * 1024,
-        onProgress: (bytesSent, bytesTotal) => {
-          if (bytesTotal > 0 && bytesSent === bytesTotal) {
-            console.log(`[create-token] Tus ${label}: upload complete (${bytesSent}/${bytesTotal} bytes)`)
-          }
-        },
-        onError: reject,
-        onSuccess: () => resolve(basename)
-      })
-      upload.start()
-    })
   }
 
   async newMacroPayload (base, jwt, body) {

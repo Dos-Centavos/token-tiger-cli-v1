@@ -186,5 +186,44 @@ describe('#create-user.js', () => {
         bare
       )
     })
+
+    it('should emit JSON envelope on create-user success and error', async () => {
+      const log = sandbox.stub(console, 'log')
+      sandbox.stub(uut.axios, 'post').resolves({
+        data: {
+          token: 'jwt-1',
+          user: { _id: 'u-1', email: 'new@b.com', projects: [] }
+        }
+      })
+      sandbox.stub(uut.appUtils, 'saveUserData').resolves()
+
+      const ok = await uut.run({ email: 'new@b.com', password: 'secret', json: true })
+      assert.equal(ok, true)
+      sinon.assert.calledOnce(log)
+      assert.deepEqual(JSON.parse(log.firstCall.args[0]), {
+        ok: true,
+        command: 'create-user',
+        data: { email: 'new@b.com', userId: 'u-1', token: 'jwt-1' }
+      })
+
+      log.resetHistory()
+      uut.axios.post.resolves({ data: { token: 'jwt-2', user: { id: 'u-2', projects: [] } } })
+      await uut.run({ email: 'fb@b.com', password: 'secret', json: true })
+      assert.equal(JSON.parse(log.firstCall.args[0]).data.userId, 'u-2')
+
+      log.resetHistory()
+      uut.axios.post.resolves({ data: { token: 'jwt-3', user: { projects: [] } } })
+      await uut.run({ email: 'noid@b.com', password: 'secret', json: true })
+      assert.isNull(JSON.parse(log.firstCall.args[0]).data.userId)
+
+      log.resetHistory()
+      uut.axios.post.rejects(new Error('taken'))
+      const fail = await uut.run({ email: 'new@b.com', password: 'secret', json: true })
+      assert.equal(fail, 0)
+      sinon.assert.calledOnce(log)
+      assert.equal(JSON.parse(log.firstCall.args[0]).ok, false)
+
+      assert.equal(await uut.run(), 0)
+    })
   })
 })

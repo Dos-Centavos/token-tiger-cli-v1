@@ -54,6 +54,7 @@ describe('#create-token.js', () => {
         () => uut.validateFlags({ ...baseFlags, name: '' }),
         /name/
       )
+      assert.throws(() => uut.validateFlags(), /name/)
     })
 
     it('should throw when main file is missing on disk', () => {
@@ -64,7 +65,7 @@ describe('#create-token.js', () => {
       )
     })
 
-    it('should throw when thumbnail is missing on disk', () => {
+    it('should throw when explicit thumbnail is missing on disk', () => {
       sandbox.stub(uut.fs, 'existsSync').callsFake((p) => p !== '/bad-thumb.png')
       assert.throws(
         () => uut.validateFlags({ ...baseFlags, thumbnail: '/bad-thumb.png' }),
@@ -72,23 +73,16 @@ describe('#create-token.js', () => {
       )
     })
 
-    it('should return true when paths exist', () => {
+    it('should return true when main file exists and thumbnail is optional or existing', () => {
       sandbox.stub(uut.fs, 'existsSync').returns(true)
       assert.equal(uut.validateFlags(baseFlags), true)
+      assert.equal(uut.validateFlags({ ...baseFlags, thumbnail: '' }), true)
     })
 
     it('should name a missing main file when the path is omitted', () => {
       assert.throws(
         () => uut.validateFlags({ ...baseFlags, file: '' }),
         /Main asset file not found: \(missing\)/
-      )
-    })
-
-    it('should name a missing thumbnail when the path is omitted', () => {
-      sandbox.stub(uut.fs, 'existsSync').returns(true)
-      assert.throws(
-        () => uut.validateFlags({ ...baseFlags, thumbnail: '' }),
-        /Thumbnail file not found: \(missing\)/
       )
     })
   })
@@ -274,6 +268,7 @@ describe('#create-token.js', () => {
     })
 
     it('should pick last NFT collection by createdAt when none provided', async () => {
+      sandbox.stub(console, 'log')
       sandbox.stub(uut, 'fetchUserProjects').resolves([
         {
           _id: 'old',
@@ -294,7 +289,6 @@ describe('#create-token.js', () => {
       const r = await uut.resolveCollectionId({
         base: 'http://x',
         jwt: 'j',
-        flags: {},
         session: sessionWithUser({ projects: ['old', 'new'], user: { _id: 'user-1', email: 'a@b.com', projects: ['old', 'new'] } }),
         user: { _id: 'user-1', email: 'a@b.com' }
       })
@@ -304,6 +298,7 @@ describe('#create-token.js', () => {
     })
 
     it('should create new collection when user has no NFT collections', async () => {
+      sandbox.stub(console, 'log')
       sandbox.stub(uut, 'fetchUserProjects').resolves([])
       sandbox.stub(uut.appUtils, 'saveUserData').resolves()
       sandbox.stub(uut.axios, 'post').resolves({
@@ -346,6 +341,7 @@ describe('#create-token.js', () => {
     })
 
     it('should pick last NFT collection by API order when createdAt is absent', async () => {
+      sandbox.stub(console, 'log')
       sandbox.stub(uut, 'fetchUserProjects').resolves([
         { _id: 'first', tokensType: 1, projectLabel: 'A', owner: 'user-1' },
         { _id: 'second', tokensType: 1, projectLabel: 'B', owner: 'user-1' }
@@ -367,6 +363,7 @@ describe('#create-token.js', () => {
     })
 
     it('should ignore non-NFT projects when auto-selecting collection', async () => {
+      sandbox.stub(console, 'log')
       sandbox.stub(uut, 'fetchUserProjects').resolves([
         { _id: 'fungible', tokensType: 2, owner: 'user-1' },
         { _id: 'nft-only', tokensType: 1, projectLabel: 'N', owner: 'user-1' }
@@ -387,6 +384,7 @@ describe('#create-token.js', () => {
     })
 
     it('should throw when POST /projects/ does not return success', async () => {
+      sandbox.stub(console, 'log')
       sandbox.stub(uut, 'fetchUserProjects').resolves([])
       sandbox.stub(uut.axios, 'post').resolves({ data: { success: false } })
 
@@ -408,6 +406,7 @@ describe('#create-token.js', () => {
     })
 
     it('should use email username as label when API returns empty projectLabel', async () => {
+      sandbox.stub(console, 'log')
       sandbox.stub(uut, 'fetchUserProjects').resolves([])
       sandbox.stub(uut.appUtils, 'saveUserData').resolves()
       sandbox.stub(uut.axios, 'post').resolves({
@@ -448,6 +447,7 @@ describe('#create-token.js', () => {
     })
 
     it('should throw when no collections and user has no email', async () => {
+      sandbox.stub(console, 'log')
       sandbox.stub(uut, 'fetchUserProjects').resolves([])
 
       try {
@@ -469,6 +469,7 @@ describe('#create-token.js', () => {
     })
 
     it('should select NFT collection by session membership when project has no owner field', async () => {
+      sandbox.stub(console, 'log')
       sandbox.stub(uut, 'fetchUserProjects').resolves([
         { _id: 'mem-only', tokensType: 1, projectLabel: 'Member' }
       ])
@@ -488,6 +489,7 @@ describe('#create-token.js', () => {
     })
 
     it('should break ties by _id when createdAt matches', async () => {
+      sandbox.stub(console, 'log')
       sandbox.stub(uut, 'fetchUserProjects').resolves([
         {
           _id: 'zzz',
@@ -520,6 +522,7 @@ describe('#create-token.js', () => {
     })
 
     it('should throw when email local part is empty for new collection', async () => {
+      sandbox.stub(console, 'log')
       sandbox.stub(uut, 'fetchUserProjects').resolves([])
 
       try {
@@ -540,6 +543,7 @@ describe('#create-token.js', () => {
     })
 
     it('should init user.projects array when creating collection', async () => {
+      sandbox.stub(console, 'log')
       sandbox.stub(uut, 'fetchUserProjects').resolves([])
       sandbox.stub(uut.appUtils, 'saveUserData').resolves()
       sandbox.stub(uut.axios, 'post').resolves({
@@ -629,6 +633,7 @@ describe('#create-token.js', () => {
     })
 
     it('should create a collection when the projects payload is not a list', async () => {
+      sandbox.stub(console, 'log')
       sandbox.stub(uut, 'fetchUserProjects').resolves({ not: 'a list' })
       sandbox.stub(uut.appUtils, 'saveUserData').resolves()
       sandbox.stub(uut.axios, 'post').resolves({
@@ -653,6 +658,7 @@ describe('#create-token.js', () => {
     })
 
     it('should treat a missing user id as no owner match', async () => {
+      sandbox.stub(console, 'log')
       sandbox.stub(uut, 'fetchUserProjects').resolves([
         { _id: 'p', tokensType: 1, owner: 'someone', projectLabel: 'X' }
       ])
@@ -677,6 +683,7 @@ describe('#create-token.js', () => {
     })
 
     it('should sort undated collections as older than a dated one', async () => {
+      sandbox.stub(console, 'log')
       sandbox.stub(uut, 'fetchUserProjects').resolves([
         { _id: 'bare-a', tokensType: 1, projectLabel: 'A', owner: 'user-1' },
         {
@@ -721,6 +728,7 @@ describe('#create-token.js', () => {
     })
 
     it('should use the collection id when the last NFT has no label', async () => {
+      sandbox.stub(console, 'log')
       sandbox.stub(uut, 'fetchUserProjects').resolves([
         { _id: 'nft-id', tokensType: 1, owner: 'user-1' }
       ])
@@ -737,6 +745,7 @@ describe('#create-token.js', () => {
     })
 
     it('should initialize session.projects when it is missing', async () => {
+      sandbox.stub(console, 'log')
       sandbox.stub(uut, 'fetchUserProjects').resolves([])
       sandbox.stub(uut.appUtils, 'saveUserData').resolves()
       sandbox.stub(uut.axios, 'post').resolves({
@@ -760,100 +769,6 @@ describe('#create-token.js', () => {
       })
 
       assert.deepEqual(session.projects, ['brand-new'])
-    })
-  })
-
-  describe('#tusUpload', () => {
-    it('should resolve basename on Tus onSuccess', async () => {
-      sandbox.stub(uut.fs, 'statSync').returns({ size: 42 })
-      sandbox.stub(uut.fs, 'createReadStream').returns({ path: '/tmp/x.png' })
-      sandbox.stub(uut, 'TusUpload').callsFake(function (stream, opts) {
-        return {
-          start () {
-            queueMicrotask(() => opts.onSuccess())
-          }
-        }
-      })
-
-      const name = await uut.tusUpload({
-        filePath: '/tmp/x.png',
-        endpoint: 'http://e/files',
-        jwt: 'j'
-      })
-
-      assert.equal(name, 'x.png')
-      sinon.assert.calledOnce(uut.TusUpload)
-    })
-
-    it('should default the content type for an unknown extension', async () => {
-      sandbox.stub(uut.fs, 'statSync').returns({ size: 1 })
-      sandbox.stub(uut.fs, 'createReadStream').returns({})
-      let filetype
-      sandbox.stub(uut, 'TusUpload').callsFake(function (stream, opts) {
-        filetype = opts.metadata.filetype
-        return {
-          start () {
-            queueMicrotask(() => opts.onSuccess())
-          }
-        }
-      })
-
-      await uut.tusUpload({
-        filePath: '/tmp/asset.bin',
-        endpoint: 'http://e/files',
-        jwt: 'j'
-      })
-
-      assert.equal(filetype, 'application/octet-stream')
-    })
-
-    it('should reject when Tus onError fires', async () => {
-      sandbox.stub(uut.fs, 'statSync').returns({ size: 1 })
-      sandbox.stub(uut.fs, 'createReadStream').returns({})
-      sandbox.stub(uut, 'TusUpload').callsFake(function (stream, opts) {
-        return {
-          start () {
-            queueMicrotask(() => opts.onError(new Error('tus failed')))
-          }
-        }
-      })
-
-      try {
-        await uut.tusUpload({
-          filePath: '/a/z.png',
-          endpoint: 'http://e/files',
-          jwt: 'j'
-        })
-        assert.fail('expected reject')
-      } catch (e) {
-        assert.include(e.message, 'tus failed')
-      }
-    })
-
-    it('should log onProgress when upload completes', async () => {
-      sandbox.stub(uut.fs, 'statSync').returns({ size: 100 })
-      sandbox.stub(uut.fs, 'createReadStream').returns({})
-      const log = sandbox.stub(console, 'log')
-      sandbox.stub(uut, 'TusUpload').callsFake(function (stream, opts) {
-        return {
-          start () {
-            opts.onProgress(100, 100)
-            queueMicrotask(() => opts.onSuccess())
-          }
-        }
-      })
-
-      await uut.tusUpload({
-        filePath: '/q.png',
-        endpoint: 'http://e/files',
-        jwt: 'j',
-        label: 'main asset'
-      })
-
-      sinon.assert.calledWith(
-        log,
-        sinon.match(/Tus main asset: upload complete \(100\/100 bytes\)/)
-      )
     })
   })
 
@@ -936,20 +851,26 @@ describe('#create-token.js', () => {
   })
 
   describe('#run', () => {
-    it('should return true when pipeline succeeds', async () => {
-      sandbox.stub(console, 'log')
+    function stubHappyPath () {
       sandbox.stub(uut.fs, 'existsSync').returns(true)
       sandbox.stub(uut.fs, 'statSync').returns({ size: 100 })
-
       sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-
+      sandbox.stub(uut.creditUtils, 'fetchAvailableCredits').resolves(10)
       sandbox.stub(uut, 'resolveCollectionId').resolves({
         projectId: 'p1',
         projectLabel: 'L'
       })
-      sandbox.stub(uut, 'tusUpload')
-        .onFirstCall().resolves('main.bin')
-        .onSecondCall().resolves('thumb.bin')
+      sandbox.stub(uut.thumbnailResolver, 'resolve').resolves({
+        filePath: '/tmp/create-token-thumb.png',
+        displayLabel: '/tmp/create-token-thumb.png',
+        source: 'explicit',
+        isTemp: false,
+        tempDir: null
+      })
+      sandbox.stub(uut.thumbnailResolver, 'cleanup')
+      sandbox.stub(uut.uploader, 'upload')
+        .onFirstCall().resolves('1700-ab-main.png')
+        .onSecondCall().resolves('1700-cd-thumb.png')
       sandbox.stub(uut, 'newMacroPayload')
         .onFirstCall().resolves({ success: true, metadataId: 'm-thumb' })
         .onSecondCall().resolves({ success: true, metadataId: 'm-main' })
@@ -957,30 +878,150 @@ describe('#create-token.js', () => {
         success: true,
         txid: 'tx-1'
       })
+    }
+
+    it('should return true when pipeline succeeds', async () => {
+      sandbox.stub(console, 'log')
+      stubHappyPath()
 
       const inbox = uut.config.inboxGalleryId
       uut.config.inboxGalleryId = ''
       try {
         const result = await uut.run({ ...baseFlags })
         assert.equal(result, true)
-        sinon.assert.calledTwice(uut.tusUpload)
-        sinon.assert.calledWith(uut.tokenizePayload, sinon.match.string, sinon.match.string, sinon.match.has('payloadId', 'm-main'))
+        sinon.assert.calledTwice(uut.uploader.upload)
+        sinon.assert.calledOnce(uut.thumbnailResolver.cleanup)
+        sinon.assert.calledWith(
+          uut.tokenizePayload,
+          sinon.match.string,
+          sinon.match.string,
+          sinon.match.has('payloadId', 'm-main')
+        )
       } finally {
         uut.config.inboxGalleryId = inbox
       }
     })
 
-    it('should call addTokenToInboxGallery when inbox id is set and skipGallery false', async () => {
+    it('should pass maxCopies and allowResale policies and emit JSON envelope', async () => {
+      const log = sandbox.stub(console, 'log')
+      stubHappyPath()
+
+      const inbox = uut.config.inboxGalleryId
+      uut.config.inboxGalleryId = ''
+      try {
+        const result = await uut.run({
+          ...baseFlags,
+          maxCopies: '5',
+          allowResale: true,
+          skipBalanceCheck: true,
+          json: true
+        })
+
+        assert.equal(result, true)
+        sinon.assert.notCalled(uut.creditUtils.fetchAvailableCredits)
+        const customData = uut.tokenizePayload.firstCall.args[2].customData
+        assert.equal(customData.maxCopies, 5)
+        assert.equal(customData.allowResale, true)
+
+        sinon.assert.calledOnce(log)
+        const parsed = JSON.parse(log.firstCall.args[0])
+        assert.deepEqual(parsed, {
+          ok: true,
+          command: 'create-token',
+          data: {
+            txid: 'tx-1',
+            collectionId: 'p1',
+            collectionLabel: 'L',
+            payloadId: 'm-main',
+            thumbnailPayloadId: 'm-thumb',
+            thumbnailSource: 'explicit',
+            policies: {
+              maxCopies: 5,
+              allowResale: true,
+              nsfw: false,
+              public: false,
+              addedToGallery: false
+            }
+          }
+        })
+      } finally {
+        uut.config.inboxGalleryId = inbox
+      }
+    })
+
+    it('should reject --explicit combined with --public before uploading', async () => {
+      const log = sandbox.stub(console, 'log')
+      sandbox.stub(uut.fs, 'existsSync').returns(true)
+      const upload = sandbox.stub(uut.uploader, 'upload')
+
+      const result = await uut.run({ ...baseFlags, explicit: true, public: true, json: true })
+
+      assert.equal(result, 0)
+      sinon.assert.notCalled(upload)
+      const parsed = JSON.parse(log.firstCall.args[0])
+      assert.equal(parsed.ok, false)
+      assert.equal(parsed.error.code, 'ERR_POLICY_CONFLICT')
+    })
+
+    it('should disable gallery when --explicit / --nsfw is set even when inboxGalleryId is configured', async () => {
+      const log = sandbox.stub(console, 'log')
+      stubHappyPath()
+      const gallery = sandbox.stub(uut, 'addTokenToInboxGallery').resolves()
+
+      const prev = uut.config.inboxGalleryId
+      uut.config.inboxGalleryId = 'gallery-inbox'
+      try {
+        const result = await uut.run({ ...baseFlags, explicit: true, skipGallery: false })
+        assert.equal(result, true)
+        sinon.assert.notCalled(gallery)
+        sinon.assert.calledWith(
+          log,
+          sinon.match(/disabled for explicit\/NSFW content/)
+        )
+        const customData = uut.tokenizePayload.firstCall.args[2].customData
+        assert.equal(customData.nsfw, true)
+        assert.equal(customData.gallery, false)
+      } finally {
+        uut.config.inboxGalleryId = prev
+      }
+    })
+
+    it('should abort before upload when credit pre-flight detects insufficient credits', async () => {
+      const log = sandbox.stub(console, 'log')
+      sandbox.stub(uut.fs, 'existsSync').returns(true)
+      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
+      sandbox.stub(uut.creditUtils, 'fetchAvailableCredits').resolves(0)
+      const upload = sandbox.stub(uut.uploader, 'upload')
+
+      const result = await uut.run({ ...baseFlags, json: true })
+
+      assert.equal(result, 0)
+      sinon.assert.notCalled(upload)
+      const parsed = JSON.parse(log.firstCall.args[0])
+      assert.equal(parsed.error.code, 'ERR_INSUFFICIENT_CREDITS')
+    })
+
+    it('should clean up temp thumbnail even when upload fails', async () => {
       sandbox.stub(console, 'log')
       sandbox.stub(uut.fs, 'existsSync').returns(true)
-      sandbox.stub(uut.fs, 'statSync').returns({ size: 1 })
+      sandbox.stub(uut.fs, 'statSync').returns({ size: 10 })
       sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
+      sandbox.stub(uut.creditUtils, 'fetchAvailableCredits').resolves(10)
       sandbox.stub(uut, 'resolveCollectionId').resolves({ projectId: 'p1', projectLabel: 'L' })
-      sandbox.stub(uut, 'tusUpload').resolves('f.bin')
-      sandbox.stub(uut, 'newMacroPayload')
-        .onFirstCall().resolves({ success: true, metadataId: 'a' })
-        .onSecondCall().resolves({ success: true, metadataId: 'b' })
-      sandbox.stub(uut, 'tokenizePayload').resolves({ success: true, txid: 'tx' })
+      const tempThumb = { filePath: '/tmp/t/thumb.png', source: 'generated-image', isTemp: true, tempDir: '/tmp/t' }
+      sandbox.stub(uut.thumbnailResolver, 'resolve').resolves(tempThumb)
+      const cleanup = sandbox.stub(uut.thumbnailResolver, 'cleanup')
+      sandbox.stub(uut.uploader, 'upload').rejects(new Error('upload failed'))
+
+      const result = await uut.run({ ...baseFlags, thumbnail: '' })
+
+      assert.equal(result, 0)
+      sinon.assert.calledOnceWithExactly(cleanup, [tempThumb])
+    })
+
+    it('should call addTokenToInboxGallery when inbox id is set and skipGallery false', async () => {
+      sandbox.stub(console, 'log')
+      stubHappyPath()
       const gallery = sandbox.stub(uut, 'addTokenToInboxGallery').resolves()
 
       const prev = uut.config.inboxGalleryId
@@ -1022,6 +1063,7 @@ describe('#create-token.js', () => {
       sandbox.stub(console, 'log')
       sandbox.stub(uut.fs, 'existsSync').returns(true)
       sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
+      sandbox.stub(uut.creditUtils, 'fetchAvailableCredits').resolves(10)
       sandbox.stub(uut, 'resolveCollectionId').rejects({
         response: { data: { err: 'bad' } }
       })
@@ -1055,73 +1097,39 @@ describe('#create-token.js', () => {
 
     it('should return 0 when thumbnail metadata fails', async () => {
       sandbox.stub(console, 'log')
-      sandbox.stub(uut.fs, 'existsSync').returns(true)
-      sandbox.stub(uut.fs, 'statSync').returns({ size: 1 })
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut, 'resolveCollectionId').resolves({ projectId: 'p', projectLabel: 'L' })
-      sandbox.stub(uut, 'tusUpload').resolves('f.bin')
-      sandbox.stub(uut, 'newMacroPayload').resolves({ success: false })
+      stubHappyPath()
+      uut.newMacroPayload.onFirstCall().resolves({ success: false })
 
-      const inbox = uut.config.inboxGalleryId
-      uut.config.inboxGalleryId = ''
-      try {
-        const result = await uut.run({ ...baseFlags })
-        assert.equal(result, 0)
-        sinon.assert.calledWith(console.log, 'Thumbnail metadata creation failed.')
-      } finally {
-        uut.config.inboxGalleryId = inbox
-      }
+      const result = await uut.run({ ...baseFlags })
+      assert.equal(result, 0)
+      sinon.assert.calledWith(console.log, 'Thumbnail metadata creation failed.')
     })
 
     it('should return 0 when main asset metadata fails', async () => {
       sandbox.stub(console, 'log')
-      sandbox.stub(uut.fs, 'existsSync').returns(true)
-      sandbox.stub(uut.fs, 'statSync').returns({ size: 1 })
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut, 'resolveCollectionId').resolves({ projectId: 'p', projectLabel: 'L' })
-      sandbox.stub(uut, 'tusUpload').resolves('f.bin')
-      sandbox.stub(uut, 'newMacroPayload')
-        .onFirstCall().resolves({ success: true, metadataId: 't' })
-        .onSecondCall().resolves({ success: false })
+      stubHappyPath()
+      uut.newMacroPayload.onSecondCall().resolves({ success: false })
 
-      const inbox = uut.config.inboxGalleryId
-      uut.config.inboxGalleryId = ''
-      try {
-        const result = await uut.run({ ...baseFlags })
-        assert.equal(result, 0)
-        sinon.assert.calledWith(console.log, 'Asset metadata creation failed.')
-      } finally {
-        uut.config.inboxGalleryId = inbox
-      }
+      const result = await uut.run({ ...baseFlags })
+      assert.equal(result, 0)
+      sinon.assert.calledWith(console.log, 'Asset metadata creation failed.')
     })
 
     it('should return 0 when tokenize returns no txid', async () => {
       sandbox.stub(console, 'log')
-      sandbox.stub(uut.fs, 'existsSync').returns(true)
-      sandbox.stub(uut.fs, 'statSync').returns({ size: 1 })
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut, 'resolveCollectionId').resolves({ projectId: 'p', projectLabel: 'L' })
-      sandbox.stub(uut, 'tusUpload').resolves('f.bin')
-      sandbox.stub(uut, 'newMacroPayload')
-        .onFirstCall().resolves({ success: true, metadataId: 'a' })
-        .onSecondCall().resolves({ success: true, metadataId: 'b' })
-      sandbox.stub(uut, 'tokenizePayload').resolves({ success: true })
+      stubHappyPath()
+      uut.tokenizePayload.resolves({ success: true })
 
-      const inbox = uut.config.inboxGalleryId
-      uut.config.inboxGalleryId = ''
-      try {
-        const result = await uut.run({ ...baseFlags })
-        assert.equal(result, 0)
-        sinon.assert.calledWith(console.log, 'Token creation failed.')
-      } finally {
-        uut.config.inboxGalleryId = inbox
-      }
+      const result = await uut.run({ ...baseFlags })
+      assert.equal(result, 0)
+      sinon.assert.calledWith(console.log, 'Token creation failed.')
     })
 
     it('should log generic error when thrown value has no message', async () => {
       sandbox.stub(console, 'log')
       sandbox.stub(uut.fs, 'existsSync').returns(true)
       sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
+      sandbox.stub(uut.creditUtils, 'fetchAvailableCredits').resolves(10)
       sandbox.stub(uut, 'resolveCollectionId').rejects(Object.create(null))
 
       const result = await uut.run({ ...baseFlags })
@@ -1136,15 +1144,7 @@ describe('#create-token.js', () => {
 
     it('should log skip-gallery message when skipGallery is true', async () => {
       const log = sandbox.stub(console, 'log')
-      sandbox.stub(uut.fs, 'existsSync').returns(true)
-      sandbox.stub(uut.fs, 'statSync').returns({ size: 1 })
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut, 'resolveCollectionId').resolves({ projectId: 'p', projectLabel: 'L' })
-      sandbox.stub(uut, 'tusUpload').resolves('f.bin')
-      sandbox.stub(uut, 'newMacroPayload')
-        .onFirstCall().resolves({ success: true, metadataId: 'a' })
-        .onSecondCall().resolves({ success: true, metadataId: 'b' })
-      sandbox.stub(uut, 'tokenizePayload').resolves({ success: true, txid: 'tx' })
+      stubHappyPath()
 
       const inbox = uut.config.inboxGalleryId
       uut.config.inboxGalleryId = ''
@@ -1159,52 +1159,14 @@ describe('#create-token.js', () => {
       }
     })
 
-    it('should run full pipeline with real tusUpload stub and real newMacroPayload stubs', async () => {
-      sandbox.stub(console, 'log')
-      sandbox.stub(uut.fs, 'existsSync').returns(true)
-      sandbox.stub(uut.fs, 'statSync').returns({ size: 5 })
-      sandbox.stub(uut.fs, 'createReadStream').returns({ path: '/tmp/x.png' })
-      sandbox.stub(uut, 'TusUpload').callsFake(function (stream, opts) {
-        return {
-          start () {
-            queueMicrotask(() => opts.onSuccess())
-          }
-        }
-      })
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves(sessionWithUser())
-      sandbox.stub(uut, 'resolveCollectionId').resolves({ projectId: 'p', projectLabel: 'L' })
-      sandbox.stub(uut, 'newMacroPayload')
-        .onFirstCall().resolves({ success: true, metadataId: 'm1' })
-        .onSecondCall().resolves({ success: true, metadataId: 'm2' })
-      sandbox.stub(uut, 'tokenizePayload').resolves({ success: true, txid: 'txid-full' })
-
-      const inbox = uut.config.inboxGalleryId
-      uut.config.inboxGalleryId = ''
-      try {
-        const result = await uut.run({ ...baseFlags })
-        assert.equal(result, true)
-        sinon.assert.calledTwice(uut.TusUpload)
-        sinon.assert.calledTwice(uut.newMacroPayload)
-      } finally {
-        uut.config.inboxGalleryId = inbox
-      }
-    })
-
     it('should skip the inbox gallery when no gallery id is configured', async () => {
       const log = sandbox.stub(console, 'log')
-      sandbox.stub(uut.fs, 'existsSync').returns(true)
-      sandbox.stub(uut.fs, 'statSync').returns({ size: 1 })
-      sandbox.stub(uut.appUtils, 'getSessionInfo').resolves({
+      stubHappyPath()
+      uut.appUtils.getSessionInfo.resolves({
         JWT: 'test-jwt',
         user: { id: 'user-1', email: 'owner@example.com' },
         projects: ['proj-a']
       })
-      sandbox.stub(uut, 'resolveCollectionId').resolves({ projectId: 'p', projectLabel: 'L' })
-      sandbox.stub(uut, 'tusUpload').resolves('f.bin')
-      sandbox.stub(uut, 'newMacroPayload')
-        .onFirstCall().resolves({ success: true, metadataId: 'a' })
-        .onSecondCall().resolves({ success: true, metadataId: 'b' })
-      const tokenize = sandbox.stub(uut, 'tokenizePayload').resolves({ success: true, txid: 'tx' })
 
       const inbox = uut.config.inboxGalleryId
       uut.config.inboxGalleryId = ''
@@ -1220,7 +1182,7 @@ describe('#create-token.js', () => {
           log,
           sinon.match(/set TOKEN_TIGER_INBOX_GALLERY to enable/)
         )
-        const customData = tokenize.firstCall.args[2].customData
+        const customData = uut.tokenizePayload.firstCall.args[2].customData
         assert.equal(customData.issuerUrl, '')
         assert.equal(customData.about, '')
         assert.equal(customData.userData.currentUrl, '')
@@ -1228,6 +1190,19 @@ describe('#create-token.js', () => {
       } finally {
         uut.config.inboxGalleryId = inbox
       }
+    })
+
+    it('should default maxCopies to null in JSON when omitted', async () => {
+      const log = sandbox.stub(console, 'log')
+      stubHappyPath()
+      const resJson = await uut.run({ ...baseFlags, json: true })
+      assert.equal(resJson, true)
+      assert.isNull(JSON.parse(log.firstCall.args[0]).data.policies.maxCopies)
+    })
+
+    it('should return 0 when called with no flags', async () => {
+      sandbox.stub(console, 'log')
+      assert.equal(await uut.run(), 0)
     })
   })
 })

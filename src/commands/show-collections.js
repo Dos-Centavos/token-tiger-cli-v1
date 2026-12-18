@@ -6,6 +6,8 @@ import Table from 'cli-table'
 
 import config from '../../config/index.js'
 import AppUtils from '../lib/app-utils.js'
+import { CliError, ERROR_CODES } from '../lib/errors.js'
+import CliOutput from '../lib/output.js'
 
 import axios from 'axios'
 
@@ -64,20 +66,21 @@ class ShowCollections {
     this.axios = axios
     this.appUtils = appUtils
     this.Table = Table
+    this.output = new CliOutput()
     this.run = this.run.bind(this)
   }
 
-  async run (_flags) {
+  async run (flags = {}) {
     try {
       const filename = 'user.json'
-      const session = await this.appUtils.getSessionInfo(filename)
+      const session = await this.appUtils.getSessionInfo(filename, { quiet: this.output.isJson(flags) })
       const jwt = session.JWT
       const userId = session.user?._id ?? session.user?.id
       if (!jwt) {
-        throw new Error('No JWT in session. Run login first.')
+        throw new CliError(ERROR_CODES.ERR_AUTH, 'No JWT in session. Run login first.')
       }
       if (!userId) {
-        throw new Error('No user id in session. Run login again.')
+        throw new CliError(ERROR_CODES.ERR_AUTH, 'No user id in session. Run login again.')
       }
 
       const base = this.config.apiBaseUrl.replace(/\/$/, '')
@@ -91,6 +94,34 @@ class ShowCollections {
       const owned = sortProjectsForDisplay(
         filterProjectsOwnedByUser(apiProjects, session, userId)
       )
+
+      const sharableRes = await this.axios.get(
+        `${base}/users/share/nft/collections/`,
+        { headers }
+      )
+      const rawSharable = sharableRes.data?.nftSharedCollections
+      const sharableList = Array.isArray(rawSharable)
+        ? rawSharable.filter(Boolean)
+        : []
+
+      if (this.output.isJson(flags)) {
+        // Explicit allowlist: never include wif or mnemonic
+        this.output.success('show-collections', {
+          collections: owned.map((p) => ({
+            id: String(p._id ?? ''),
+            label: String(p.projectLabel ?? ''),
+            tokensType: p.tokensType ?? null
+          })),
+          sharableCollections: sharableList.map((s) => ({
+            publicId: String(s.publicId ?? ''),
+            label: String(s.collectionLabel ?? ''),
+            bchAddress: String(s.bchAddress ?? ''),
+            isPublic: Boolean(s.isPublic),
+            hidden: Boolean(s.hidden)
+          }))
+        }, flags)
+        return true
+      }
 
       console.log('Your collections')
       const collectionTable = new this.Table({
@@ -109,15 +140,6 @@ class ShowCollections {
       }
       console.log(collectionTable.toString())
 
-      const sharableRes = await this.axios.get(
-        `${base}/users/share/nft/collections/`,
-        { headers }
-      )
-      const rawSharable = sharableRes.data?.nftSharedCollections
-      const sharableList = Array.isArray(rawSharable)
-        ? rawSharable.filter(Boolean)
-        : []
-
       console.log('')
       console.log('Sharable collections')
       const sharableTable = new this.Table({
@@ -134,19 +156,13 @@ class ShowCollections {
         ])
       }
       if (sharableList.length === 0) {
-        sharableTable.push(['—', '(none)', '', ''])
+        sharableTable.push(['—', '(none)', '', '', ''])
       }
       console.log(sharableTable.toString())
 
       return true
     } catch (err) {
-      if (err.response?.data) {
-        console.log(JSON.stringify(err.response.data, null, 2))
-      } else if (err.message) {
-        console.log(err.message)
-      } else {
-        console.log('Error in show-collections/run(): ', err)
-      }
+      this.output.error('show-collections', err, flags, 'show-collections/run()')
       return 0
     }
   }
